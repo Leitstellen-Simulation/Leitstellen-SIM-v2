@@ -288,6 +288,37 @@ test("dispatch prompts show the keyword plan until an actual request comes in", 
   assert.equal(queue().some(({ key }) => key === "module-clinic-case"), false);
 });
 
+test("accepting KTW plus NEF keeps the remaining NEF request open", () => {
+  const patient = { required: ["RTW", "NEF"] };
+  const incident = {
+    id: "case", keyword: "RD 1", required: patient.required,
+    patient: { patients: [patient] }, firstUnitOnSceneAtMinute: 0,
+    assistanceDecision: { missing: ["RTW", "NEF"], reason: "Starke Schmerzen" }
+  };
+  let nefAssigned = false;
+  const missing = () => patient.required.filter((type) => type !== "KTW" && !(type === "NEF" && nefAssigned));
+  const { accept, openNeeds } = runInNewContext([
+    ...["applyAssistanceAlternative", "replaceRequirementInIncident", "replaceRequirementForPatient", "replaceRequirement"]
+      .map((name) => definition(read("app-render.js"), name)),
+    definition(read("app-transport.js"), "openReportedAssistanceNeeds"),
+    "({ accept: applyAssistanceAlternative, openNeeds: openReportedAssistanceNeeds })"
+  ].join("\n"), {
+    state: { incidents: [incident], minute: 1 }, Math: { random: () => 0 },
+    missingVehicleTypesForDispatch: missing, missingExternalServices: () => [],
+    aggregateRequiredVehicles: (patients) => patients[0].required,
+    simMinuteNow: () => 1, resetTreatmentCapsAfterRequirementChange() {},
+    logRadio() {}, rescheduleSceneTreatment() {}, renderAll() {}
+  });
+
+  accept(incident.id, "without-rtw");
+  assert.deepEqual([...patient.required], ["KTW", "NEF"]);
+  assert.deepEqual([...openNeeds(incident)], ["NEF"]);
+  assert.equal(incident.assistanceRequested, true);
+  assert.equal(incident.assistanceDecision.reason, "Starke Schmerzen");
+  nefAssigned = true;
+  assert.deepEqual([...openNeeds(incident)], []);
+});
+
 test("helicopters report Anflug when starting a response", () => {
   const incident = { id: "case", keyword: "RD 1 Trauma" };
   const aircraftTypes = ["RTH", "ITH"];

@@ -1291,7 +1291,7 @@ function applyAssistanceAlternative(incidentId, mode, patientId = null) {
     ...missingVehicleTypesForDispatch(incident),
     ...missingExternalServices(incident, "dispatch")
   ];
-  if (patient && remainingMissing.length) {
+  if (remainingMissing.length) {
     incident.assistanceDecision = {
       ...incident.assistanceDecision,
       missing: remainingMissing,
