@@ -150,9 +150,10 @@ test("SEG components use one availability roll and bind their full complement to
       "logDispatchAlarm", "alarmSupportGroup"]
       .map((name) => definition(transport, name)).join("\n")
     + "\n({ alarmSupportGroup, supportGroupKind, supportGroupUnits, supportGroupDisplayName, supportGroupResponseWindow })";
-  const group = { id: "test-seg", label: "SEG Transport Stadt", availabilityProbability: .8, maxResponseMinutes: 12,
-    units: [{ id: "old-rtw", type: "RTW" }, { id: "ktw-one", type: "KTW" }] };
-  for (const random of [.4, .9]) {
+  for (const [configured, random, count] of [[1, .4, 2], [3, .4, 3], [4, .4, 4], [4, .9, 4]]) {
+    const ktws = Array.from({ length: configured }, (_, index) => ({ id: `ktw-${index + 1}`, type: "KTW" }));
+    const group = { id: "test-seg", label: "SEG Transport Stadt", availabilityProbability: .8, maxResponseMinutes: 12,
+      units: [{ id: "old-rtw", type: "RTW" }, ...ktws] };
     const dispatch = { status: "bereit", pending: 0, activeVehicleIds: [] };
     const incident = { id: "incident", keyword: "MANV", status: "offen", modId: "manv" };
     const state = { center: { supportGroups: [group] }, incidents: [incident], vehicles: [], supportGroupStates: { [group.id]: dispatch } };
@@ -161,7 +162,7 @@ test("SEG components use one availability roll and bind their full complement to
     const radio = [];
     let draws = 0;
     const api = runInNewContext(code, {
-      state, SUPPORT_GROUP_LOCKOUT_MINUTES: 45, supportGroupState: () => dispatch,
+      state, randomInt: () => 45, supportGroupState: () => dispatch,
       Math: Object.create(Math, { random: { value: () => { draws++; return random; } } }),
       normalizeProbability: (probability) => probability,
       randomRange: (min) => min, simMinuteNow: () => 100, simulationDelay: (min) => min,
@@ -181,11 +182,11 @@ test("SEG components use one availability roll and bind their full complement to
     assert.equal(api.alarmSupportGroup(group.id, incident.id), false);
     assert.equal(draws, 1);
     assert.equal(radio.some(([, level]) => level === "urgent"), false);
-    assert.deepEqual(appointments.map(({ delay }) => delay), random < .8 ? [5, 5] : [12]);
+    assert.deepEqual(appointments.map(({ delay }) => delay), random < .8 ? Array(count).fill(5) : [12]);
     appointments.forEach(({ callback }) => callback());
     if (random < .8) {
-      assert.deepEqual(state.vehicles.map((unit) => unit.type), ["KTW", "KTW"]);
-      assert.deepEqual(assigned.map(([, incidentId]) => incidentId), [incident.id, incident.id]);
+      assert.deepEqual(state.vehicles.map((unit) => unit.type), Array(count).fill("KTW"));
+      assert.deepEqual(assigned.map(([, incidentId]) => incidentId), Array(count).fill(incident.id));
       assert.equal(dispatch.incidentId, incident.id);
     } else {
       assert.equal(state.vehicles.length, 0);
@@ -215,7 +216,7 @@ test("five vehicles alarmed together produce one incident-linked entry and keep 
     const timers = [];
     const api = runInNewContext(transportCode + "\n({ alarmIncidentResources, logDispatchAlarm })", {
       state: { center: { supportGroups: groups }, incidents: [incident], supportGroupStates, vehicles: [] },
-      logRadio: (...entry) => radio.push(entry), SUPPORT_GROUP_LOCKOUT_MINUTES: 45, simMinuteNow: () => 0,
+      logRadio: (...entry) => radio.push(entry), randomInt: () => 45, simMinuteNow: () => 0,
       supportGroupState: (id) => supportGroupStates[id], supportGroupUnits: () => [{ id: "KTW 1" }, { id: "KTW 2" }],
       supportGroupResponseWindow: () => ({ min: 3, max: 5 }), supportGroupKind: () => "transport",
       supportGroupDisplayName: ({ label }) => label, createSupportGroupVehicle: (_, unit) => unit,

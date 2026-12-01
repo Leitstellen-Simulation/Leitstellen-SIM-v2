@@ -131,7 +131,7 @@ function queueIncomingCall(call, options = {}) {
 
 function reduceSpeedForIncomingCall() {
   const oldSpeed = state.speed || 1;
-  if (oldSpeed <= 2) return;
+  if (el.slowOnIncomingCall?.checked === false || oldSpeed <= 2) return;
   advanceShiftClock();
   state.speed = 2;
   if (el.speedSelect) el.speedSelect.value = "2";
@@ -368,8 +368,28 @@ function rejectPendingCall(callId = state.pendingCall?.id) {
   const call = callId ? removePendingCall(callId) : null;
   if (!call) return;
   logCall("Anruf abgelehnt.", "warn");
+  if (!call.noticeOnly) {
+    state.rejectedCallCount = (state.rejectedCallCount || 0) + 1;
+    if (state.rejectedCallCount === 3) showRejectedCallsAchievement();
+  }
   if (wasActive && el.callDispositionDialog.open) el.callDispositionDialog.close();
   updateCallControls();
+}
+
+function showRejectedCallsAchievement() {
+  const popup = document.createElement("aside");
+  popup.id = "rejected-calls-achievement";
+  popup.className = "achievement-popup";
+  popup.setAttribute("role", "status");
+  popup.innerHTML = '<p>Achievement freigeschaltet</p><strong>Manchmal sterben Menschen</strong>';
+  const picture = document.createElement("img");
+  picture.src = "/achievement-katze.png";
+  picture.alt = "Katze mit Daumen hoch und dem Schriftzug Lukas approves!";
+  popup.append(picture);
+  if (popup.showPopover) popup.setAttribute("popover", "manual");
+  document.body.append(popup);
+  popup.showPopover?.();
+  window.setTimeout(() => popup.remove(), 5000);
 }
 
 function referPendingCall(service) {

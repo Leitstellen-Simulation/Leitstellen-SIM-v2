@@ -48,7 +48,7 @@
 };
 
 const el = Object.fromEntries([
-  "map-name", "type", "name", "address", "address-label", "foreign-point", "foreign-availability-row", "foreign-availability", "geocode", "lat", "lng",
+  "map-name", "map-creator", "type", "name", "address", "address-label", "foreign-point", "foreign-availability-row", "foreign-availability", "geocode", "lat", "lng",
   "rates", "mod-scenarios", "status3-signal", "status3-normal", "tna-enabled", "tna-failure", "manv-seg-transport-count",
   "new-station", "new-hospital", "new-poi", "new-support-station", "edit-coverage", "edit-weight-zones", "point-dialog", "point-form", "coverage-form", "weight-form", "form-title",
   "cancel-edit", "cancel-coverage", "unit-section", "unit-section-title", "unit-section-hint", "hospital-section", "departments", "hospital-unavailable-probability",
@@ -58,11 +58,12 @@ const el = Object.fromEntries([
   "osm-poi-categories", "osm-select-all-poi", "osm-clear-poi", "osm-only-roads", "import-roads", "import-outdoor", "import-pois", "retry-osm-failed", "pause-osm-import", "abort-osm-import", "apply-imported-pois", "show-address-diagnostics", "show-all-road-diagnostics", "osm-poi-status", "osm-poi-preview",
   "show-poi-markers", "point-filter-stations", "point-filter-hospitals", "point-filter-poi", "point-filter-support",
   "set-pin", "edit-coverage-pins", "add-coverage-pin",
-  "unit-type", "unit-name", "unit-short", "unit-shift", "unit-responder-availability", "unit-availability-row", "unit-availability-label",
+  "unit-type", "unit-name", "unit-short", "unit-shift", "unit-weather-fallback", "unit-weather-enabled", "unit-weather-name", "unit-weather-short", "unit-responder-availability", "unit-availability-row", "unit-availability-label",
   "unit-turnout", "unit-turnout-row", "add-unit", "cancel-unit-edit", "units-list",
   "support-components-section", "support-components-list", "add-support-component", "legacy-support-unit-form",
   "support-dialog", "support-title", "cancel-support", "support-name",
   "support-kind", "support-availability", "support-availability-label", "support-min", "support-max",
+  "support-transport-count", "support-transport-count-field",
   "support-unit-type", "support-unit-name", "support-unit-short", "support-unit-availability", "support-unit-availability-field", "add-support-unit", "cancel-support-unit-edit", "support-units-list", "save-support",
   "use-center", "add", "new", "save", "points", "saved", "map", "point-search", "map-status", "map-library", "map-title", "map-mode", "cancel-pin"
 ].map((id) => [id.replaceAll("-", "_"), document.querySelector(`#se-${id}`)]));
@@ -113,6 +114,7 @@ function init() {
   el.add_weight_zones.addEventListener("click", addSelectedWeightZones);
   el.add_support_unit.addEventListener("click", addSupportUnit);
   el.support_kind.addEventListener("change", updateSupportComponent);
+  el.support_transport_count.addEventListener("change", updateSupportTransportCount);
   el.cancel_support_unit_edit.addEventListener("click", cancelSupportUnitEdit);
   el.save_support.addEventListener("click", saveSupportGroup);
   el.osm_select_all_poi.addEventListener("click", () => setOsmPoiSelection(true));
@@ -162,11 +164,20 @@ function init() {
   el.cancel_coverage.addEventListener("click", closeWorkbench);
   el.cancel_weight.addEventListener("click", closeWorkbench);
   el.new.addEventListener("click", newMap);
+  for (const button of document.querySelectorAll('dialog button[value="cancel"][type="submit"]')) {
+    button.formNoValidate = true;
+  }
   el.save.addEventListener("click", saveMapFile);
+  el.tna_enabled.addEventListener("change", () => {
+    if (!state.mapLoad && state.mapOsmReady) {
+      setMapStatus("TNA-Einstellung geändert. Zum Übernehmen „Karte speichern“ wählen.");
+    }
+  });
   document.querySelector("#se-tab-settings").addEventListener("click", renderModScenarioEditor);
   el.type.addEventListener("change", updateVehicleInputs);
   el.foreign_point.addEventListener("change", updateVehicleInputs);
   el.unit_type.addEventListener("change", updateUnitAvailabilityInput);
+  el.unit_weather_enabled.addEventListener("change", updateUnitAvailabilityInput);
   renderDepartmentChecks();
   renderOsmImportCategories();
   renderRateEditor();
@@ -254,11 +265,11 @@ function renderModScenarioEditor() {
     const hint = document.createElement("small");
     hint.className = "inline-hint";
     hint.textContent = mod.installed
-      ? "Chance auf einen Einsatz pro Zeitblock."
+      ? (mod.id === "manv" ? "Chance pro Stunde im jeweiligen Sechs-Stunden-Block." : "Chance auf einen Einsatz pro Zeitblock.")
       : "Mod fehlt. Die Einstellungen werden gespeichert und sind bis zur Installation inaktiv.";
     const inputs = modScenarioWindows.map((window, index) => {
       const label = document.createElement("label");
-      label.textContent = `${mod.name} ${window} (%)`;
+      label.textContent = `${mod.name} ${window} (${mod.id === "manv" ? "% pro Stunde" : "%"})`;
       const input = document.createElement("input");
       input.type = "number";
       input.min = "0";
@@ -700,6 +711,7 @@ function stationUnitProbability(unit) {
 
 function addUnit() {
   if (!supportsStationUnits(el.type.value) || !el.unit_responder_availability.reportValidity() || !el.unit_turnout.reportValidity()) return false;
+  if (!el.unit_weather_name.reportValidity() || !el.unit_weather_short.reportValidity()) return false;
   const unit = unitFromForm();
   if (state.editingUnitId) {
     state.editingUnits = state.editingUnits.map((item) => {
@@ -727,6 +739,10 @@ function unitFromForm() {
     fullName: name,
     shortName: el.unit_short.value.trim() || name,
     shift: el.unit_shift.value.trim(),
+    weatherFallbackNef: !el.unit_weather_fallback.hidden && el.unit_weather_enabled.checked ? {
+      name: el.unit_weather_name.value.trim(),
+      shortName: el.unit_weather_short.value.trim()
+    } : undefined,
     ...(el.type.value === "supportStation" ? {
       ugrdAvailabilityProbability: availability ?? 1,
       ugrdTurnoutMinutes: el.unit_turnout.value === "" ? undefined : el.unit_turnout.valueAsNumber
@@ -745,6 +761,9 @@ function startUnitEdit(unitId) {
   el.unit_name.value = unit.name || unit.fullName || "";
   el.unit_short.value = unit.shortName || "";
   el.unit_shift.value = unit.shift || "";
+  el.unit_weather_enabled.checked = Boolean(unit.weatherFallbackNef);
+  el.unit_weather_name.value = unit.weatherFallbackNef?.name || "";
+  el.unit_weather_short.value = unit.weatherFallbackNef?.shortName || "";
   const availability = stationUnitProbability(unit);
   el.unit_responder_availability.value = availability === undefined ? "" : probabilityToPercent(availability);
   el.unit_turnout.value = unit.ugrdTurnoutMinutes ?? "";
@@ -764,6 +783,9 @@ function resetUnitForm() {
   el.unit_name.value = "";
   el.unit_short.value = "";
   el.unit_shift.value = "";
+  el.unit_weather_enabled.checked = false;
+  el.unit_weather_name.value = "";
+  el.unit_weather_short.value = "";
   el.unit_responder_availability.value = "";
   el.unit_turnout.value = "";
   el.add_unit.textContent = "Fahrzeug hinzufügen";
@@ -862,9 +884,19 @@ function updateSupportComponent() {
   const previous = state.editingSupportUnits;
   state.editingSupportUnits = supportGroupUnits({ kind, units: previous }).map((unit) =>
     previous.includes(unit) ? unit : { ...unit, name: "" });
+  el.support_transport_count_field.hidden = kind !== "transport";
+  el.support_transport_count.value = kind === "transport" ? state.editingSupportUnits.length : 2;
   el.support_availability_label.textContent = kind === "ugrd" ? "Verfügbarkeit je Fahrzeug (%)" : "Ausrückwahrscheinlichkeit der Komponente (%)";
   el.legacy_support_unit_form.hidden = kind !== "ugrd";
   resetSupportUnitForm();
+  renderSupportUnits();
+}
+
+function updateSupportTransportCount() {
+  const count = Number(el.support_transport_count.value);
+  for (let index = state.editingSupportUnits.length; index < count; index++) {
+    state.editingSupportUnits.push({ id: `transport-${crypto.randomUUID()}`, type: "KTW", name: "" });
+  }
   renderSupportUnits();
 }
 
@@ -924,7 +956,9 @@ function resetSupportUnitForm() {
 function renderSupportUnits() {
   el.support_units_list.replaceChildren();
   if (el.support_kind.value !== "ugrd") {
-    state.editingSupportUnits.forEach((unit, index) => {
+    const units = el.support_kind.value === "transport"
+      ? state.editingSupportUnits.slice(0, Number(el.support_transport_count.value)) : state.editingSupportUnits;
+    units.forEach((unit, index) => {
       const row = document.createElement("div");
       row.className = "form-grid two";
       for (const [label, field, required] of [
@@ -983,7 +1017,9 @@ function saveSupportGroup() {
   const kind = el.support_kind.value;
   const label = el.support_name.value.trim() || SUPPORT_COMPONENT_LABELS[kind];
   const original = state.editingSupportComponents.find((group) => group.id === state.editingSupportGroupId);
-  const units = state.editingSupportUnits.map((unit) => unit.id === state.editingSupportUnitId
+  const configured = kind === "transport"
+    ? state.editingSupportUnits.slice(0, Number(el.support_transport_count.value)) : state.editingSupportUnits;
+  const units = configured.map((unit) => unit.id === state.editingSupportUnitId
     ? { ...unit, ...supportUnitFromForm() } : { ...unit });
   const { min, max } = supportGroupResponseWindow({
     minResponseMinutes: el.support_min.valueAsNumber,
@@ -1059,9 +1095,10 @@ function savePoint() {
     state.mapData.poi = (state.mapData.poi || []).filter((item) => item.id !== point.id);
   }
   state.editingId = null;
-  el.add.textContent = "Punkt speichern";
+  el.add.textContent = "Punkt übernehmen";
   closeWorkbench();
   render();
+  setMapStatus("Punkt im Entwurf übernommen. Zum Übernehmen „Karte speichern“ wählen.");
 }
 
 function availabilityPercentToProbability(value, fallback = 0.5) {
@@ -1078,6 +1115,14 @@ function probabilityToPercent(value, fallback = 50) {
 }
 
 function updateUnitAvailabilityInput() {
+  el.unit_weather_fallback.hidden = el.type.value !== "station" || !["RTH", "ITH"].includes(el.unit_type.value);
+  const weatherNamesNeeded = !el.unit_weather_fallback.hidden && el.unit_weather_enabled.checked;
+  for (const field of [el.unit_weather_name, el.unit_weather_short]) {
+    field.closest("label").hidden = !weatherNamesNeeded;
+    field.disabled = !weatherNamesNeeded;
+    field.required = weatherNamesNeeded;
+    field.pattern = ".*\\S.*";
+  }
   const responder = isResponderUnitType(el.unit_type.value);
   const support = el.type.value === "supportStation";
   el.unit_availability_row.hidden = !support && (el.type.value !== "station" || (!responder && !el.foreign_point.checked));
@@ -1379,6 +1424,7 @@ async function saveMapFile() {
   const mapSettings = {
     id,
     name,
+    creator: el.map_creator.value.trim().slice(0, 100),
     callRates: normalizeCallRates(state.mapData.callRates),
     status3Radio: normalizeStatus3Radio({ signal: el.status3_signal.value, normal: el.status3_normal.value }),
     tnaEnabled: el.tna_enabled.checked,
@@ -1422,11 +1468,38 @@ async function loadSavedMaps() {
       button.type = "button";
       button.textContent = "Laden";
       button.addEventListener("click", () => loadMap(map.id));
-      row.append(button);
+      const download = document.createElement("button");
+      download.type = "button";
+      download.textContent = "JSON herunterladen";
+      download.addEventListener("click", () => downloadSavedMap(map, download));
+      const actions = document.createElement("div");
+      actions.className = "row-actions";
+      actions.append(button, download);
+      row.append(actions);
       el.saved.append(row);
     });
   } catch {
     el.saved.textContent = "Server-Speicherung nicht verfügbar.";
+  }
+}
+
+async function downloadSavedMap(map, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/maps/${encodeURIComponent(map.id)}`);
+    if (!response.ok) throw new Error("Die Leitstelle konnte nicht heruntergeladen werden.");
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${map.id}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch {
+    setMapStatus("Die Leitstelle konnte nicht heruntergeladen werden.", true);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -1477,6 +1550,7 @@ function showMapData(map) {
   el.manv_seg_transport_count.value = state.mapData.manvSegTransportCount ?? "";
   el.tna_failure.value = Math.round(Math.max(0, Math.min(1, Number(state.mapData.tnaFailureProbability ?? .05))) * 100);
   el.map_name.value = state.mapData.name;
+  el.map_creator.value = typeof state.mapData.creator === "string" ? state.mapData.creator : "";
   updateMapTitle();
   el.point_search.value = "";
   state.importedPoiResults = [];

@@ -9,6 +9,11 @@ const DISPATCH_QUEUE_RANK = {
   acknowledgment: 7
 };
 
+function incidentDispositionNeedsAttention(incident) {
+  return !incidentHasDisposition(incident) && (incident.type !== "scheduled"
+    || !Number.isFinite(incident.bookedTransportMinute) || incident.bookedTransportMinute - state.absoluteMinute <= 30);
+}
+
 function dispatchQueueItems() {
   const items = [];
   const callBusy = el.callDispositionDialog.open || el.incidentDialog.open || el.transportDestinationDialog?.open;
@@ -48,19 +53,29 @@ function dispatchQueueItems() {
         label: "TNA angefordert", detail: incident.keyword, action: "Verbinden", disabled: callBusy
       });
     }
-    const noDisposition = !incidentHasDisposition(incident);
+    const noDisposition = incidentDispositionNeedsAttention(incident);
     const request = incident.assistanceDecision;
     const openRequest = openReportedAssistanceNeeds(incident);
+    const ktwHandoverOpen = (incident.patient?.patients || []).some((patient) =>
+      patient.awaitingKtwHandover && !patient.completed && !patient.transporting)
+      && !incident.assigned.some((id) => state.vehicles.some((unit) => unit.id === id && unit.type === "KTW"));
+    if (ktwHandoverOpen && !openRequest.includes("KTW")) openRequest.push("KTW");
     if (noDisposition || openRequest.length) {
-      const vehicles = noDisposition ? missingVehicleTypesForDispatch(incident) : openRequest.filter((type) => !["FW", "POL"].includes(type));
-      const services = noDisposition ? missingExternalServices(incident) : openRequest.filter((type) => ["FW", "POL"].includes(type));
+      const initialPlan = noDisposition && !openRequest.length
+        ? (incident.isTestIncident ? incident : findDispositionKeyword(incident.keyword)) : null;
+      const vehicles = initialPlan ? requiredVehiclesForCenter(initialPlan.required)
+        : openRequest.filter((type) => !["FW", "POL"].includes(type));
+      const services = initialPlan ? missingExternalServices({ ...incident, requiredServices: initialPlan.requiredServices })
+        : openRequest.filter((type) => ["FW", "POL"].includes(type));
+      const planned = noDisposition && incident.type === "scheduled" && Number.isFinite(incident.bookedTransportMinute);
       items.push({
         key: `dispatch-${incident.id}`,
         id: incident.id,
         kind: "dispatch",
         priority: incidentListBucket(incident) === "emergency" ? DISPATCH_QUEUE_RANK.emergencyDispatch : DISPATCH_QUEUE_RANK.otherDispatch,
-        since: noDisposition ? incident.createdAtAbsoluteMinute : request.createdAtAbsoluteMinute ?? incident.createdAtAbsoluteMinute,
-        label: noDisposition ? "Disposition offen" : "Nachforderung",
+        since: planned ? incident.bookedTransportMinute - 30 : noDisposition ? incident.createdAtAbsoluteMinute
+          : request?.createdAtAbsoluteMinute ?? incident.createdAtAbsoluteMinute,
+        label: planned ? `Transport bestellt für ${plannedTransportBookingLabel(incident)}` : noDisposition ? "Disposition offen" : "Nachforderung",
         detail: [incident.keyword, vehicles.length || services.length ? formatDisposition(vehicles, services) : incident.location].filter(Boolean).join(" · "),
         action: noDisposition ? "Disponieren" : "Nachalarmieren",
         disabled: Boolean(callBusy)

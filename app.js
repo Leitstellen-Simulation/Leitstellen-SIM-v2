@@ -72,6 +72,7 @@ const state = {
   availableMaps: [],
   coveragePoints: [],
   pendingCoverageVehicleId: null,
+  pendingCoverageGroupId: null,
   supportGroupStates: {},
   testMode: false,
   serverAvailable: false,
@@ -83,8 +84,8 @@ const state = {
   },
   map: null,
   mapReady: false,
+  stationMarkers: new Map(),
   layers: {
-    stations: [],
     hospitals: [],
     incidents: [],
     vehicles: [],
@@ -105,6 +106,8 @@ const el = {
   startMap: document.querySelector("#start-map"),
   startMapName: document.querySelector("#start-map-name"),
   startMapSummary: document.querySelector("#start-map-summary"),
+  startMapCreator: document.querySelector("#start-map-creator"),
+  startMapFeatures: document.querySelector("#start-map-features"),
   startMapStatus: document.querySelector("#start-map-status"),
   shiftMenu: document.querySelector("#shift-menu"),
   activeCenter: document.querySelector("#active-center"),
@@ -126,6 +129,7 @@ const el = {
   testModeButton: document.querySelector("#test-mode-button"),
   adminModeButton: document.querySelector("#admin-mode-button"),
   speedSelect: document.querySelector("#speed-select"),
+  slowOnIncomingCall: document.querySelector("#slow-on-incoming-call"),
   pauseButton: document.querySelector("#pause-button"),
   endShiftButton: document.querySelector("#end-shift-button"),
   editorButton: document.querySelector("#editor-button"),
@@ -136,7 +140,6 @@ const el = {
   adminLoginError: document.querySelector("#admin-login-error"),
   closeAdminLoginDialog: document.querySelector("#close-admin-login-dialog"),
   cancelAdminLogin: document.querySelector("#cancel-admin-login"),
-  coverageButton: document.querySelector("#coverage-button"),
   transportDestinationDialog: document.querySelector("#transport-destination-dialog"),
   transportDestinationBody: document.querySelector("#transport-destination-body"),
   closeTransportDestinationDialog: document.querySelector("#close-transport-destination-dialog"),
@@ -162,6 +165,8 @@ const el = {
   incidentCallTextPanel: document.querySelector("#incident-call-text-panel"),
   incidentCallText: document.querySelector("#incident-call-text"),
   incidentTargetInfo: document.querySelector("#incident-target-info"),
+  incidentBookedTransportRow: document.querySelector("#incident-booked-transport-row"),
+  incidentBookedTransportTime: document.querySelector("#incident-booked-transport-time"),
   incidentFw: document.querySelector("#incident-fw"),
   incidentPol: document.querySelector("#incident-pol"),
   incidentNote: document.querySelector("#incident-note"),
@@ -211,6 +216,13 @@ const el = {
   callMapButton: document.querySelector("#call-map-button"),
   callCreateButton: document.querySelector("#call-create-button")
 };
+
+// A running lobby can still serve the previous HTML until its next restart.
+const clockHeading = document.querySelector(".dispatch-queue-heading");
+if (clockHeading && el.clockLabel && el.clockLabel.parentElement !== clockHeading) {
+  clockHeading.prepend(el.clockLabel);
+  el.clockLabel.title = "Simulationszeit";
+}
 
 el.mapResponderStations.addEventListener("change", renderMap);
 el.shiftForm.addEventListener("submit", async (event) => {
@@ -271,11 +283,27 @@ el.callDispositionClose?.addEventListener("click", () => {
   if (el.callDispositionDialog.open) el.callDispositionDialog.close("cancel");
 });
 el.speedSelect.addEventListener("change", setSpeed);
+try {
+  el.slowOnIncomingCall.checked = localStorage.getItem("dispatchsim.slowOnIncomingCall") !== "false";
+} catch {
+  // Keep the default when browser storage is unavailable.
+}
+el.slowOnIncomingCall.addEventListener("change", () => {
+  try {
+    localStorage.setItem("dispatchsim.slowOnIncomingCall", String(el.slowOnIncomingCall.checked));
+  } catch {
+    // The setting still applies to the current session.
+  }
+});
 el.pauseButton.addEventListener("click", togglePause);
 el.endShiftButton.addEventListener("click", endShift);
 el.editorButton.addEventListener("click", openEditor);
 el.incidentEditorButton.addEventListener("click", openIncidentEditor);
-el.coverageButton?.addEventListener("click", openCoverageDialog);
+const coverageButton = document.createElement("button");
+coverageButton.type = "button";
+coverageButton.textContent = "Gebietsabsicherung";
+coverageButton.addEventListener("click", openCoverageDialog);
+document.querySelector(".map-panel-controls")?.prepend(coverageButton);
 el.closeTransportDestinationDialog?.addEventListener("click", () => el.transportDestinationDialog?.close());
 el.vehicleSort.addEventListener("change", renderVehicles);
 el.radioIncidentFilter.addEventListener("click", () => {
@@ -374,12 +402,16 @@ async function initializeShift() {
   state.incidents = [];
   state.pendingCall = null;
   state.pendingCalls = [];
+  state.rejectedCallCount = 0;
+  document.querySelector("#rejected-calls-achievement")?.remove();
   state.editingIncidentId = null;
   state.testIncidentDraft = null;
   state.adminMode = false;
   state.testMode = false;
   state.pendingCoverageVehicleId = null;
+  state.pendingCoverageGroupId = null;
   state.selectedIncidentId = null;
+  state.incidentToRevealId = null;
   state.selectedDialogVehicleIds = new Set();
   state.showForeignVehiclesInDialog = false;
   state.showForeignHospitalsInTransport = false;
@@ -522,12 +554,10 @@ async function updateStartMapPreview() {
   const mapId = el.centerSelect.value;
   el.startMapName.textContent = el.centerSelect.selectedOptions[0]?.textContent || "Leitstelle";
   el.startMapSummary.textContent = "";
+  el.startMapCreator.hidden = true;
+  el.startMapFeatures.replaceChildren();
+  el.startMapFeatures.hidden = true;
   state.startPreviewLoad?.abort();
-  if (typeof L === "undefined") {
-    el.startMapStatus.textContent = "Kartenvorschau nicht verfügbar.";
-    return;
-  }
-
   const controller = new AbortController();
   state.startPreviewLoad = controller;
   el.startMapStatus.textContent = "Kartenvorschau wird geladen …";
@@ -541,6 +571,14 @@ async function updateStartMapPreview() {
   }
 
   const map = overview.map;
+  const creator = typeof map.creator === "string" ? map.creator.trim() : "";
+  el.startMapCreator.textContent = creator ? `Erstellt von ${creator}` : "";
+  el.startMapCreator.hidden = !creator;
+  updateStartMapFeatures(map, mapId);
+  if (typeof L === "undefined") {
+    el.startMapStatus.textContent = "Kartenvorschau nicht verfügbar.";
+    return;
+  }
   if (!state.startPreview) {
     const leaflet = L.map(el.startMap, {
       zoomControl: false, dragging: false, keyboard: false, scrollWheelZoom: false,
@@ -574,6 +612,27 @@ async function updateStartMapPreview() {
   state.startPreview.mapId = mapId;
   el.startMapSummary.textContent = `${stations.length} ${stations.length === 1 ? "Wache" : "Wachen"} · ${hospitals.length} ${hospitals.length === 1 ? "Klinik" : "Kliniken"}`;
   el.startMapStatus.hidden = true;
+}
+
+function updateStartMapFeatures(map, mapId) {
+  const badges = el.startMapFeatures;
+  const appendBadge = (name) => {
+    const badge = document.createElement("span");
+    badge.textContent = name;
+    badges.append(badge);
+    badges.hidden = false;
+    return badge;
+  };
+  if (hasConfiguredLocalRef(seedVehicles(map))) appendBadge("REF");
+  if (map.tnaEnabled === true) appendBadge("TNA");
+  // Keep the asynchronous MANV result tied to this preview, including A → B → A.
+  const previewToken = document.createComment("");
+  badges.append(previewToken);
+  appMods.discover().then(() => {
+    if (el.centerSelect.value === mapId && previewToken.parentNode === badges
+        && appMods.configuredForMap("manv", map)) appendBadge("MANV");
+    previewToken.remove();
+  });
 }
 
 async function handleStartupSyncPrompts() {
@@ -763,13 +822,13 @@ async function handleAdminLoginSubmit(event) {
       el.adminLoginError.textContent = "Falsches Passwort oder Hintergrundserver nicht erreichbar.";
       el.adminLoginError.hidden = false;
     }
-    logRadio("Admin-Modus: falsches Passwort.", "admin");
+    logRadio("Debug-Menü: falsches Passwort.", "admin");
     return;
   }
   closeAdminLoginDialog();
   state.adminMode = true;
   updateAdminControls();
-  logRadio("Admin-Modus aktiviert.", "admin");
+  logRadio("Debug-Menü aktiviert.", "admin");
 }
 
 async function verifyAdminPassword(password) {
@@ -793,7 +852,7 @@ function updateAdminControls() {
     node.hidden = !state.adminMode;
   });
   document.querySelector("#advanced-admin-button").hidden = !canUseAdvancedAdmin();
-  el.adminModeButton.textContent = state.adminMode ? "Admin aktiv" : "Admin";
+  el.adminModeButton.textContent = state.adminMode ? "Debug aktiv" : "Debug";
   updateTestModeButton();
   renderAdminStatusBar();
 }
@@ -829,7 +888,14 @@ function adminCallChanceStatus() {
   const bonus = Math.round(info.idleBonus * 1000) / 10;
   const emergency = Math.round(info.emergencyShare * 100);
   const transport = Math.round(info.transportShare * 100);
-  return `${formatGermanPercent(total)}%/min inkl. +${formatGermanPercent(bonus)}% Bonus (${emergency}% N / ${transport}% T)`;
+  const regular = `${formatGermanPercent(total)}%/min inkl. +${formatGermanPercent(bonus)}% Bonus (${emergency}% N / ${transport}% T)`;
+  if (!appMods.isActive("manv")) return regular;
+  const block = Math.floor(state.minute / 360) % modScenarioWindows.length;
+  const { chanceByBlock } = normalizeModScenarioConfig(state.center.modScenarios?.manv);
+  const manv = state.testMode
+    ? "MANV-Automatik pausiert"
+    : `MANV ${formatGermanPercent(chanceByBlock[block])}% pro Stunde · ${modScenarioWindows[block]}`;
+  return `${regular} · ${manv}`;
 }
 
 function formatGermanPercent(value) {
@@ -956,26 +1022,82 @@ function buildCoveragePoints(center) {
   }));
 }
 
+function weatherTemperature(minutes, weather) {
+  // The warmest part of the day is around 15:00.
+  return Math.round(weather.mean + weather.range * Math.cos((minutes - 900) * Math.PI / 720));
+}
+
+function weatherForTemperature(condition, temperature) {
+  if (condition === "Schnee" && temperature >= 3) return "Regen";
+  if (["Regen", "Nieselregen", "Gewitter"].includes(condition) && temperature < -2) return "Schnee";
+  return condition;
+}
+
 async function updateCurrentWeather() {
-  const [lat, lng] = state.center.mapCenter || [];
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const center = state.center;
+  const month = new Date().getMonth();
+  const summer = (1 + Math.cos((month - 6) * Math.PI / 6)) / 2;
+  const weather = {
+    mean: 1 + 19 * summer,
+    range: 2 + 5 * summer,
+    condition: "Bewölkt",
+    nextChange: state.absoluteMinute + 30
+  };
+  state.simWeather = weather;
+  updateDynamicWeather();
+  const [lat, lng] = center.mapCenter || [];
   try {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error("weather unavailable");
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,weather_code&timezone=auto`;
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error("weather unavailable");
     const data = await response.json();
-    const weather = weatherLabel(data.current?.weather_code);
-    const temperature = Math.round(Number(data.current?.temperature_2m));
-    if (Number.isFinite(temperature)) {
-      state.center.weather = `${weather}, ${temperature}°C`;
-      el.weatherLabel.textContent = state.center.weather;
-      state.systemStatus.weather = "online";
-      renderAdminStatusBar();
-    }
+    if (state.simWeather !== weather) return;
+    const seed = data.current?.temperature_2m;
+    if (!Number.isFinite(seed)) throw new Error("weather unavailable");
+    const now = new Date();
+    weather.mean = seed - weather.range * Math.cos((now.getHours() * 60 + now.getMinutes() - 900) * Math.PI / 720);
+    weather.condition = weatherLabel(data.current?.weather_code);
+    state.systemStatus.weather = "online";
   } catch {
-    el.weatherLabel.textContent = state.center.weather || "Wetter nicht verfügbar";
+    if (state.simWeather !== weather) return;
     state.systemStatus.weather = "fallback";
-    renderAdminStatusBar();
+  }
+  updateDynamicWeather();
+  renderAdminStatusBar();
+}
+
+function updateDynamicWeather() {
+  const weather = state.simWeather;
+  if (!weather) return;
+  const transitions = {
+    Klar: ["Heiter", "Heiter", "Nebel"],
+    Heiter: ["Klar", "Bewölkt", "Bewölkt"],
+    Bewölkt: ["Heiter", "Regen", "Nebel", "Schnee"],
+    Nebel: ["Bewölkt", "Heiter"],
+    Nieselregen: ["Bewölkt", "Regen"],
+    Regen: ["Bewölkt", "Nieselregen", "Gewitter"],
+    Schnee: ["Bewölkt", "Nebel"],
+    Gewitter: ["Regen", "Bewölkt"]
+  };
+  const temperature = weatherTemperature(state.minute, weather);
+  weather.condition = weatherForTemperature(weather.condition, temperature);
+  if (state.absoluteMinute >= weather.nextChange) {
+    weather.nextChange = state.absoluteMinute + 30;
+    const candidates = (transitions[weather.condition] || ["Bewölkt"])
+      .filter((condition) => weatherForTemperature(condition, temperature) === condition
+        && (condition !== "Gewitter" || temperature >= 12));
+    if (candidates.length && Math.random() < .4) {
+      weather.condition = candidates[randomInt(0, candidates.length - 1)];
+    }
+    updateWeatherFlightAvailability(weather.condition, true);
+  } else {
+    updateWeatherFlightAvailability(weather.condition, false);
+  }
+  const label = `${weather.condition}, ${temperature} °C`;
+  if (state.center.weather !== label) {
+    state.center.weather = label;
+    el.weatherLabel.textContent = label;
   }
 }
 
@@ -1029,7 +1151,7 @@ function weatherLabel(code) {
   if ([61, 63, 65, 66, 67, 80, 81, 82].includes(code)) return "Regen";
   if ([71, 73, 75, 77, 85, 86].includes(code)) return "Schnee";
   if ([95, 96, 99].includes(code)) return "Gewitter";
-  return "Wetter";
+  return "Bewölkt";
 }
 
 function keywordGroupName(label) {
@@ -1158,6 +1280,7 @@ function vehicleTypeLabel(type) {
 
 function endShift() {
   appMods.stop();
+  if (state.mapReady) state.map.closePopup();
   state.testIncidentDraft = null;
   for (const vehicle of state.vehicles) cancelVehicleRoute(vehicle);
   state.osmLoad?.abort();
@@ -1204,6 +1327,7 @@ function createVehicleFromStationUnit(station, stationIndex, unit, unitIndex) {
   const fallbackName = `${type} ${stationIndex + 1}/${unitIndex + 1}`;
   const name = unit.fullName || unit.name || fallbackName;
   const foreign = isForeignMapPoint(station) || Boolean(unit.foreign);
+  const fallback = unit.weatherFallbackNef;
   return {
     id: unit.id || `${type}-${stationIndex + 1}-${unitIndex + 1}`,
     name,
@@ -1211,6 +1335,11 @@ function createVehicleFromStationUnit(station, stationIndex, unit, unitIndex) {
     shift: unit.shift || "",
     type,
     label: vehicleTypeLabel(type),
+    ...(isAirMedicalVehicle(type) && typeof fallback?.name === "string" && fallback.name.trim()
+      && typeof fallback.shortName === "string" && fallback.shortName.trim() ? {
+      weatherFallbackNef: { name: fallback.name.trim(), shortName: fallback.shortName.trim() },
+      airVehicleIdentity: { type, name, shortName: unit.shortName || unit.short || name }
+    } : {}),
     station: station.label,
     stationId: station.id,
     foreign,
@@ -1380,6 +1509,15 @@ function initMap() {
 }
 
 function handleMapClick(event) {
+  if (state.pendingCoverageGroupId && event?.latlng) {
+    const groupId = state.pendingCoverageGroupId;
+    state.pendingCoverageGroupId = null;
+    const point = { id: `cov-pin-${makeId()}`, label: "gesetzter Pin", lat: event.latlng.lat, lng: event.latlng.lng };
+    if (!alarmSupportGroup(groupId, null, undefined, point)) {
+      logRadio("Komponente für Gebietsabsicherung nicht mehr verfügbar.", "warn");
+    }
+    return;
+  }
   if (state.pendingCoverageVehicleId && event?.latlng) {
     sendVehicleToCoveragePin(state.pendingCoverageVehicleId, event.latlng);
     return;
@@ -1430,6 +1568,7 @@ function startClock() {
       renderIncidents();
     }
     updateShiftStates();
+    updateDynamicWeather();
   }, 1000));
 
   state.timers.push(setInterval(() => {
@@ -1454,11 +1593,12 @@ function resolveTemplateLocation(template) {
     const hospital = hospitals[randomInt(0, hospitals.length - 1)] || state.center.hospitals[randomInt(0, state.center.hospitals.length - 1)];
     return { ...template, location: hospital.label, lat: hospital.lat, lng: hospital.lng, fixedDestinationId: template.fixedDestinationId };
   }
-  if (template.locationMode === "poi" && state.center.poi?.length) {
+  if (template.locationMode === "poi") {
     const candidates = matchingPoiCandidates(template);
-    const fallbackPoi = locationsInsideCoverage(state.center.poi);
-    const poi = candidates[randomInt(0, candidates.length - 1)] || fallbackPoi[randomInt(0, fallbackPoi.length - 1)];
-    if (!poi) return resolveTemplateLocation({ ...template, locationMode: "random" });
+    const poi = candidates.length ? candidates[randomInt(0, candidates.length - 1)] : null;
+    if (!poi) return resolveTemplateLocation({
+      ...template, locationMode: "random", callerText: replacePoiPlaceholder(template.callerText)
+    });
     return {
       ...template,
       location: poi.label,
@@ -1510,8 +1650,8 @@ function resolveTemplateLocation(template) {
 
 function replacePoiPlaceholder(value, poi) {
   if (value === null || value === undefined) return value;
-  const label = poi?.label || poi?.address || "POI";
-  return String(value).replace(/\*POI\*/gi, label);
+  const label = poi?.label || poi?.address || "eine Einrichtung vor Ort";
+  return String(value).replace(/\*POI\*/gi, () => label);
 }
 
 function resolveTemplateDestination(template) {
@@ -2274,6 +2414,7 @@ function normalizeDynamicIncidentTemplate(template) {
     priority: variant.priority || template.priority || "normal",
     required: variant.required || template.required || ["RTW"],
     noElrd: Boolean(variant.noElrd ?? template.noElrd ?? false),
+    skipKtwHandover: variant.skipKtwHandover === true,
     tnaProbability: clampProbability(variant.tnaProbability),
     requiredServices: variant.requiredServices || template.requiredServices || [],
     report: variant.report || "",
@@ -2358,7 +2499,8 @@ function openIncidentDialog(source = null, { showSupportGroups = false } = {}) {
   el.incidentDialog.querySelector(".modal-header h2").textContent = incident ? "Einsatz bearbeiten" : "Neuen Einsatz erstellen";
   el.incidentLocation.value = call.location || defaultLocationLabel();
   populateKeywordSelectGrouped();
-  el.incidentKeyword.value = incident || isTestDraft || call.modId ? call.keyword || "" : "";
+  const presetKeyword = incident || isTestDraft || (call.modId && call.modId !== "manv");
+  el.incidentKeyword.value = presetKeyword ? call.keyword || "" : "";
   setIncidentSignal(call.signal ? "yes" : "no");
   for (const [service, input] of [["FW", el.incidentFw], ["POL", el.incidentPol]]) {
     input.checked = (incident || isTestDraft || call.modId) && Boolean(call.requiredServices?.includes(service)
@@ -2367,6 +2509,7 @@ function openIncidentDialog(source = null, { showSupportGroups = false } = {}) {
   el.incidentNote.value = call.note || "";
   renderIncidentCallText(call);
   renderIncidentTransportTarget(call);
+  el.incidentBookedTransportTime.value = plannedTransportBookingActive(call) ? plannedTransportBookingLabel(call) : "";
   if (el.incidentPatientConditions) {
     el.incidentPatientConditions.hidden = true;
     el.incidentPatientConditions.innerHTML = "";
@@ -2477,6 +2620,7 @@ function renderDispositionSuggestion() {
   const source = currentIncidentDialogSource();
   const incident = state.editingIncidentId ? source : null;
   const defaults = dispositionDefaults(source);
+  el.incidentBookedTransportRow.hidden = (source?.type !== "scheduled" && defaults?.type !== "scheduled");
   const required = defaults ? addElrdToRequiredForDialog(defaults.required, source) : [];
   el.dispositionSuggestion.hidden = !defaults;
   el.applyDispositionSuggestion.hidden = !defaults;
@@ -2497,7 +2641,7 @@ function renderDispositionSuggestion() {
 function automaticDispositionPolicy(source, keyword, mapTransportCount, manvAvailable) {
   const label = (keyword ?? source?.keyword ?? "").trim();
   const plan = rdKeywords.find((entry) => entry.label === label);
-  const manv = /\bMANV\b/i.test(label) || (!plan && source?.modId === "manv");
+  const manv = /\bMANV\b/i.test(label) || (label && !plan && source?.modId === "manv");
   if (!manv) {
     const components = plan?.components || {};
     return { allowUgrd: /^RD\s+[45]\b/i.test(label),
@@ -2600,7 +2744,7 @@ function applyDispositionSuggestion() {
   for (const id of state.suggestedDialogGroupIds) state.selectedDialogGroupIds.delete(id);
   state.suggestedDialogGroupIds.clear();
   const policy = automaticDispositionPolicy(source, el.incidentKeyword.value, state.center.manvSegTransportCount, state.manvAvailable);
-  const options = { ...policy, allowStatus3WithoutSignal: Boolean(defaults.signal) };
+  const options = { ...policy, allowStatus3WithoutSignal: defaults.type === "emergency" && Boolean(defaults.signal) };
   const hasUgSanEl = selectDispositionComponents(source, incident, policy.components);
   const occupiedTypes = state.vehicles.filter((vehicle) => unavailableIds.has(vehicle.id)).map((vehicle) => vehicle.type);
   const required = addElrdToRequiredForDialog(defaults.required || [], source);
@@ -2647,7 +2791,9 @@ function currentIncidentDialogSource() {
 }
 
 function dispositionDefaults(source) {
-  const keyword = findDispositionKeyword(el.incidentKeyword.value.trim());
+  const label = el.incidentKeyword.value.trim();
+  if (!label && source?.modId === "manv") return null;
+  const keyword = findDispositionKeyword(label);
   if (source?.modId === "manv" && keyword && /^RD\s+(?:[45]|MANV)\b/i.test(keyword.label)) {
     const data = source.modScenario?.data;
     const required = /^RD\s+MANV\b/i.test(keyword.label)
@@ -2742,7 +2888,13 @@ async function submitIncidentDialog(event) {
   const isTestDraft = source === state.testIncidentDraft;
   if (isTestDraft && !canUseAdvancedAdmin()) return;
 
-  const keyword = keywordForCenter(el.incidentKeyword.value.trim() || source.keyword || "Eigener Einsatz");
+  const enteredKeyword = el.incidentKeyword.value.trim();
+  if (!enteredKeyword && source.modId === "manv") {
+    el.incidentKeyword.value = "";
+    el.incidentKeyword.reportValidity();
+    return;
+  }
+  const keyword = keywordForCenter(enteredKeyword || source.keyword || "Eigener Einsatz");
   const selectedKeyword = findDispositionKeyword(keyword);
   const defaults = dispositionDefaults(source) || selectedKeyword || {
     type: source.type || "emergency",
@@ -2769,10 +2921,22 @@ async function submitIncidentDialog(event) {
   const fallbackLng = Number.isFinite(source.lng) ? source.lng : state.center.mapCenter[1];
   const existingServices = editingIncident?.services || source.services || {};
   const selectedRequiredServices = [el.incidentFw.checked ? "FW" : null, el.incidentPol.checked ? "POL" : null].filter(Boolean);
+  const type = editingIncident?.type === "scheduled" ? "scheduled" : defaults.type;
+  const booking = el.incidentBookedTransportTime.value;
+  let bookedTransportMinute = null;
+  if (type === "scheduled" && booking) {
+    if (plannedTransportBookingActive(source) && booking === plannedTransportBookingLabel(source)) {
+      bookedTransportMinute = source.bookedTransportMinute;
+    } else {
+      bookedTransportMinute = Math.floor(state.absoluteMinute / 1440) * 1440 + startingMinute(booking);
+      if (bookedTransportMinute < Math.floor(state.absoluteMinute)) bookedTransportMinute += 1440;
+    }
+  }
   const incidentData = {
     ...source,
     keyword,
-    type: editingIncident?.type === "scheduled" ? "scheduled" : defaults.type,
+    type,
+    bookedTransportMinute,
     required: defaultRequired,
     signal: el.incidentSignal.value === "yes",
     requiredServices: selectedRequiredServices,
@@ -2841,6 +3005,7 @@ function createIncident(call, { testIncident = false } = {}) {
     note: call.note || "",
     required: patientProfile.requiredVehicles,
     noElrd: Boolean(call.noElrd),
+    skipKtwHandover: call.skipKtwHandover === true,
     tnaProbability: clampProbability(call.tnaProbability),
     signal: call.signal,
     priority: call.priority,
@@ -2849,6 +3014,7 @@ function createIncident(call, { testIncident = false } = {}) {
     lng: Number.isFinite(call.lng) ? call.lng : state.center.mapCenter[1],
     createdAtMinute: state.minute,
     createdAtAbsoluteMinute: state.absoluteMinute,
+    bookedTransportMinute: call.bookedTransportMinute ?? null,
     status: "offen",
     firstUnitOnSceneAtMinute: null,
     assigned: [],

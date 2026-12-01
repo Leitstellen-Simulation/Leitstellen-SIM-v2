@@ -228,7 +228,8 @@ const appMods = (() => {
     lastMinute = Math.floor(state.absoluteMinute);
     for (const runtime of active.values()) {
       if (runtime.catalog?.length) {
-        runtime.takeDue = createModScenarioSchedule(state.center.modScenarios?.[runtime.id], lastMinute);
+        runtime.takeDue = createModScenarioSchedule(state.center.modScenarios?.[runtime.id], lastMinute,
+          Math.random, runtime.id === "manv" ? 60 : 360);
       }
     }
     emit("shift.started", { centerId: state.center.id, minute: state.absoluteMinute });
@@ -726,7 +727,8 @@ const appMods = (() => {
   }
 
   return {
-    discover, renderChoices, start, begin, stop, isActive: (id) => active.has(id), openPanel, panelLabel,
+    discover, renderChoices, start, begin, stop,
+    configuredForMap: (id, map) => selectShiftMods(manifests, enabledFor(map.id), map.modScenarios || {}).selected.some((mod) => mod.id === id), isActive: (id) => active.has(id), openPanel, panelLabel,
     adminTestScenarios, emit, tick, incidentEvent, hasHospitalHold, isHospitalReadyFromHold
   };
 })();

@@ -30,22 +30,24 @@ function selectShiftMods(manifests, preferences, configured) {
   };
 }
 
-function createModScenarioSchedule(config, startMinute, random = Math.random) {
+function createModScenarioSchedule(config, startMinute, random = Math.random, periodMinutes = 360) {
   const { enabled, chanceByBlock } = normalizeModScenarioConfig(config);
   let lastMinute = Math.floor(startMinute) - 1;
-  let lastBlock = null;
+  let lastPeriod = null;
   let plannedMinute = null;
   return function takeDue(endMinute) {
     const end = Math.floor(endMinute);
     if (!enabled || end <= lastMinute) return [];
     const due = [];
-    const firstBlock = Math.floor((lastMinute + 1) / 360);
-    const finalBlock = Math.floor(end / 360);
-    for (let block = firstBlock; block <= finalBlock; block += 1) {
-      if (block !== lastBlock) {
-        lastBlock = block;
-        const chance = chanceByBlock[block % modScenarioWindows.length] / 100;
-        plannedMinute = chance > 0 && random() < chance ? block * 360 + Math.floor(random() * 360) : null;
+    const firstPeriod = Math.floor((lastMinute + 1) / periodMinutes);
+    const finalPeriod = Math.floor(end / periodMinutes);
+    for (let period = firstPeriod; period <= finalPeriod; period += 1) {
+      if (period !== lastPeriod) {
+        lastPeriod = period;
+        const startsAt = period * periodMinutes;
+        const block = Math.floor(startsAt / 360) % modScenarioWindows.length;
+        const chance = chanceByBlock[block] / 100;
+        plannedMinute = chance > 0 && random() < chance ? startsAt + Math.floor(random() * periodMinutes) : null;
       }
       if (plannedMinute !== null && plannedMinute > lastMinute && plannedMinute <= end) {
         due.push(plannedMinute);

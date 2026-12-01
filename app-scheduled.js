@@ -18,6 +18,7 @@ function createScheduledIncidentFromRate() {
     locationSource: plan.origin.source || "",
     patientCount: 1,
     transportNeeded: true,
+    bookedTransportMinute: randomInt(Math.ceil(state.absoluteMinute + 60), Math.floor(state.absoluteMinute + 360)),
     fixedDestinationId: plan.fixedDestinationId || null,
     fixedDestination: plan.fixedDestination || null
   });
@@ -25,6 +26,14 @@ function createScheduledIncidentFromRate() {
   reverseGeocodeScheduledIncidentOrigin(incident);
   renderAll();
   return true;
+}
+
+function plannedTransportBookingActive(incident) {
+  return incident.type === "scheduled" && Number.isFinite(incident.bookedTransportMinute);
+}
+
+function plannedTransportBookingLabel(incident) {
+  return timeLabel(incident.bookedTransportMinute % 1440);
 }
 
 function scheduledTransportPlan() {

@@ -10,7 +10,7 @@ Electron liefert MANV ab Version 0.5.4 mit. Beim Browserstart aus dem Projekt li
 
 ## Schulübung
 
-Die Schule ist fiktiv. Der Fall verwendet **40 Verletzte und 35 % SK I, 25 % SK II, 40 % SK III** als Sollwerte. Jeder Start zieht 34–46 Patienten und variiert die Anteile um bis zu fünf Prozentpunkte. Sichtung und Zustand können die Verteilung im Verlauf weiter ändern. Der Katalogeintrag hat Auslösegewicht 0 und ist gezielt im lokalen Advanced Admin startbar. Normale MANV-Einträge verwenden die im Karteneditor eingestellten Sechs-Stunden-Blöcke. Eigene Änderungen werden im separaten lokalen MANV-Katalog gespeichert.
+Die Schule ist fiktiv. Der Fall verwendet **40 Verletzte und 35 % SK I, 25 % SK II, 40 % SK III** als Sollwerte. Jeder Start zieht 34–46 Patienten und variiert die Anteile um bis zu fünf Prozentpunkte. Sichtung und Zustand können die Verteilung im Verlauf weiter ändern. Der Katalogeintrag hat Auslösegewicht 0 und ist gezielt im lokalen Advanced Admin startbar. Jede Simulationsstunde wird mit der im Karteneditor eingestellten Wahrscheinlichkeit des jeweiligen Sechs-Stunden-Blocks separat gezogen. Bei Erfolg liegt der Einsatz zu einer zufälligen Minute innerhalb dieser Stunde. Eigene Änderungen werden im separaten lokalen MANV-Katalog gespeichert.
 
 SEG-Behandlung umfasst einen GW-SAN, SEG-Transport zwei KTW und UG SanEL ein Führungsfahrzeug. Die Ausrückwahrscheinlichkeit gilt für die gesamte Komponente. Ohne aktiven MANV-Mod bleiben SEG-Behandlung, UG SanEL, LNA und OrgL in der Schicht deaktiviert. SEG-Transport stellt weiterhin zwei KTW für reguläre Einsätze.
 

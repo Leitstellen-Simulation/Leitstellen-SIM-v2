@@ -27,6 +27,16 @@ test("a shift skips events that landed before it started and disabled schedules 
   assert.deepEqual([...disabled(500)], []);
 });
 
+test("MANV rolls every hour using the current six-hour block's rate", () => {
+  const draws = [0.24, 0.5, 0.26, 0.24, 0.25, 0.26, 0.26, 0.26, 0.49, 0.5, 0.51];
+  const due = createModScenarioSchedule({ enabled: true, chanceByBlock: [25, 50, 0, 0] }, 0, () => draws.shift(), 60);
+  assert.deepEqual([...due(29)], []);
+  assert.deepEqual([...due(30)], [30]);
+  assert.deepEqual([...due(359)], [135]);
+  assert.deepEqual([...due(479)], [390]);
+  assert.equal(draws.length, 0);
+});
+
 test("MANV requires manual activation in the map and an installed compatible mod", () => {
   const manv = { id: "manv", name: "MANV", scenarioCatalog: true };
   const regular = { id: "other" };

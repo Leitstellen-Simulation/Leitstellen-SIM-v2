@@ -40,9 +40,29 @@
               Startzeit
               <select id="time-select">
                 <option value="now">Jetzt</option>
+                <option value="00:00">00:00</option>
+                <option value="01:00">01:00</option>
+                <option value="02:00">02:00</option>
+                <option value="03:00">03:00</option>
+                <option value="04:00">04:00</option>
+                <option value="05:00">05:00</option>
                 <option value="06:00">06:00</option>
+                <option value="07:00">07:00</option>
+                <option value="08:00">08:00</option>
+                <option value="09:00">09:00</option>
+                <option value="10:00">10:00</option>
+                <option value="11:00">11:00</option>
                 <option value="12:00">12:00</option>
+                <option value="13:00">13:00</option>
+                <option value="14:00">14:00</option>
+                <option value="15:00">15:00</option>
+                <option value="16:00">16:00</option>
+                <option value="17:00">17:00</option>
                 <option value="18:00">18:00</option>
+                <option value="19:00">19:00</option>
+                <option value="20:00">20:00</option>
+                <option value="21:00">21:00</option>
+                <option value="22:00">22:00</option>
                 <option value="23:00">23:00</option>
               </select>
             </label>
@@ -56,10 +76,12 @@
 
           <section class="start-map-preview" aria-label="Vorschau des Einsatzgebiets">
             <div id="start-map" class="start-map"></div>
+            <div id="start-map-features" class="start-map-features" aria-label="Aktive Funktionen" hidden></div>
             <p id="start-map-status" class="start-map-status" role="status">Kartenvorschau wird geladen …</p>
             <div class="start-map-caption">
               <strong id="start-map-name"></strong>
               <span id="start-map-summary"></span>
+              <span id="start-map-creator" hidden></span>
             </div>
           </section>
         </div>
@@ -68,6 +90,7 @@
       <section id="dispatch-screen" class="dispatch-screen hidden">
         <section id="dispatch-queue" class="dispatch-queue" aria-labelledby="dispatch-queue-title" tabindex="-1">
           <div class="dispatch-queue-heading">
+            <span id="clock-label" title="Simulationszeit">00:00</span>
             <h2 id="dispatch-queue-title">Handlungsbedarf</h2>
             <span id="dispatch-queue-count" role="status" aria-label="Keine offenen Aufgaben">0</span>
           </div>
@@ -89,10 +112,10 @@
               </div>
               <div class="shift-menu-controls">
                 <div id="mods-menu" class="shift-menu-controls" hidden></div>
-                <button id="admin-mode-button" type="button">Admin</button>
+                <button id="admin-mode-button" type="button">Debug</button>
                 <button id="test-mode-button" class="admin-only" type="button" hidden>Testbetrieb aus</button>
                 <button id="new-call-button" class="admin-only" type="button" hidden>Neuer Anruf</button>
-                <button id="advanced-admin-button" type="button" hidden>Advanced Admin</button>
+                <button id="advanced-admin-button" type="button" hidden>Erweitertes Debug-Menü</button>
                 <button id="editor-button" class="admin-only" type="button" hidden>Karteneditor</button>
                 <button id="incident-editor-button" class="admin-only" type="button" hidden>Einsatzeditor</button>
                 <button id="end-shift-button" type="button">Schicht beenden</button>
@@ -152,6 +175,10 @@
                   <option value="16">16×</option>
                 </select>
                 <button id="pause-button" type="button">Pause</button>
+                <label class="call-speed-toggle" title="Bei eingehenden Anrufen höhere Simulationsgeschwindigkeit auf 2× senken">
+                  <input id="slow-on-incoming-call" type="checkbox" checked>
+                  <span>2× bei Anruf</span>
+                </label>
                 <button id="answer-button" type="button" disabled hidden>Annehmen</button>
                 <button id="forward-button" type="button" disabled hidden>Weiterleiten</button>
               </div>
@@ -166,7 +193,6 @@
               <div class="radio-title-tools">
                 <button id="radio-incident-filter" type="button" aria-pressed="false" aria-controls="radio-log" disabled>Nur dieser Einsatz</button>
                 <div id="radio-alerts" class="radio-alerts" aria-live="polite"></div>
-                <span id="clock-label">00:00</span>
               </div>
             </div>
             <div id="radio-log" class="log-window"></div>
@@ -194,12 +220,12 @@
     <dialog id="admin-login-dialog" class="modal small-modal">
       <form id="admin-login-form" class="modal-card">
         <header class="modal-header">
-          <h2>Admin-Modus</h2>
+          <h2>Debug-Menü</h2>
           <button id="close-admin-login-dialog" class="icon-button" aria-label="Schließen" type="button">x</button>
         </header>
         <div class="modal-body admin-login-body">
           <label>
-            Admin-Passwort
+            Debug-Passwort
             <input id="admin-login-password" type="password" autocomplete="current-password" required>
           </label>
           <p id="admin-login-error" class="error-text" hidden></p>
@@ -293,6 +319,10 @@
               <button id="apply-disposition-suggestion" type="button" hidden>Übernehmen</button>
             </div>
             <div id="incident-target-info" class="incident-target-info wide" hidden></div>
+            <label id="incident-booked-transport-row" class="wide" hidden>
+              Bestellte Transportzeit
+              <input id="incident-booked-transport-time" type="time">
+            </label>
             <div class="incident-context wide">
               <button id="incident-call-text-button" type="button" popovertarget="incident-call-text-panel" hidden>Anruftext ↗</button>
               <label class="incident-note-field">

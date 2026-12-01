@@ -207,14 +207,13 @@ function shiftTimeLabel(hourText, minuteText = "0") {
   return minute ? `${hour}:${String(minute).padStart(2, "0")}` : String(hour);
 }
 
-function renderMap() {
-  if (!state.mapReady) return;
-  clearMapLayers();
-
+function renderStationMarkers() {
+  const visibleStations = new Set();
   state.center.stations.forEach((station) => {
     if (station.supportStation) return;
     const stationLabel = stationMapSymbol(station);
     if (["HvO", "FR"].includes(stationLabel) && !el.mapResponderStations.checked) return;
+    visibleStations.add(station.id);
     const availableCount = stationAvailableVehicles(station).length;
     const foreignStation = isForeignMapPoint(station);
     const stationType = `${availableCount ? "station station-available" : "station station-empty"}${foreignStation ? " foreign-map-point" : ""}`;
@@ -222,12 +221,44 @@ function renderMap() {
     const stationKind = stationLabel === "RTH"
       ? (foreignStation ? "Fremde Luftrettungsstation" : "Luftrettungsstation")
       : (foreignStation ? "Fremdwache" : "Rettungswache");
-    const marker = addMapMarker("stations", station.lat, station.lng, stationLabel, stationType, "", {
-      title: `${station.label} · ${stationKind} · ${availabilityText}`,
-      count: availableCount
-    });
-    marker.bindPopup(stationPopupContent(station), { autoClose: true, closeOnClick: true, closeButton: true });
+    const title = `${station.label} · ${stationKind} · ${availabilityText}`;
+    const iconKey = `${stationLabel} ${stationType} ${availableCount}`;
+    let entry = state.stationMarkers.get(station.id);
+    if (entry?.station !== station) {
+      entry?.marker.remove();
+      const icon = createMapPointIcon(stationLabel, stationType, availableCount);
+      const marker = L.marker([station.lat, station.lng], { icon, title }).addTo(state.map);
+      entry = { station, marker, iconKey };
+      const stationEntry = entry;
+      marker.bindPopup(() => {
+        stationEntry.content ||= stationPopupContent(station);
+        updateStationPopupVehicles(stationEntry.content, station);
+        return stationEntry.content;
+      }, { className: "dispatch-map-popup", autoPanPadding: [12, 12] });
+      state.stationMarkers.set(station.id, entry);
+    } else if (entry.iconKey !== iconKey) {
+      entry.marker.setIcon(createMapPointIcon(stationLabel, stationType, availableCount));
+      entry.iconKey = iconKey;
+    }
+    entry.marker.options.title = title;
+    const element = entry.marker.getElement();
+    if (element) {
+      element.title = title;
+      element.setAttribute("aria-label", title);
+    }
+    if (entry.content && entry.marker.isPopupOpen()) updateStationPopupVehicles(entry.content, station);
   });
+  for (const [id, entry] of state.stationMarkers) {
+    if (visibleStations.has(id)) continue;
+    entry.marker.remove();
+    state.stationMarkers.delete(id);
+  }
+}
+
+function renderMap() {
+  if (!state.mapReady) return;
+  clearMapLayers();
+  renderStationMarkers();
   renderHospitalMarkers();
   const occupied = [];
   const mapSize = state.map.getSize();
@@ -276,15 +307,25 @@ function renderMap() {
       popupAnchor: [offset.x, offset.y - height / 2]
     });
     const marker = L.marker([vehicle.lat, vehicle.lng], { icon, title: vehicle.name })
-      .bindPopup(vehiclePopupContent(vehicle))
+      .bindPopup(vehiclePopupContent(vehicle), { className: "dispatch-map-popup", autoPanPadding: [12, 12] })
       .addTo(state.map);
     marker.on("click", (event) => {
       if (event.originalEvent) L.DomEvent.stopPropagation(event.originalEvent);
+    });
+    marker.on("popupopen", () => {
+      if (state.selectedVehicleId === vehicle.id) return;
       state.selectedVehicleId = vehicle.id;
       renderVehicles();
     });
+    marker.on("popupclose", () => {
+      if (state.selectedVehicleId !== vehicle.id || !state.map.hasLayer(marker)) return;
+      state.selectedVehicleId = null;
+      renderVehicles();
+    });
     if (vehicle.id === state.selectedVehicleId) {
-      window.setTimeout(() => marker.openPopup(), 0);
+      window.setTimeout(() => {
+        if (state.selectedVehicleId === vehicle.id && state.map.hasLayer(marker)) marker.openPopup();
+      }, 0);
     }
     state.layers.vehicles.push(marker);
   });
@@ -318,8 +359,20 @@ function vehicleMarkerOffset(point, mapSize, occupied, width, height) {
 }
 
 function vehicleMapSymbol(type) {
-  if (isStabilizerVehicle(type)) return MAP_RESPONDER_SYMBOL;
-  return { RTH: "↕", ITH: "↕", NEF: "✚", VEF: "✚", ELRD: "◆", "GW-SAN": "✚" }[type] || "▰";
+  const wheels = '<circle cx="6" cy="16" r="1.6"/><circle cx="15" cy="16" r="1.6"/>';
+  const car = '<path d="M2 14v-3l3-1 2-4h6l3 4 2 1v3h-1m-4 0H8m-4 0H2"/>';
+  const van = '<path d="M2 14V5h10v3h3l3 3v3h-1m-4 0H8m-4 0H2"/>';
+  const cross = '<path d="M7 7v5m-2.5-2.5h5"/>';
+  const stretcher = '<path d="M4 10h6m-5 0-1 2m5-2 1 2"/>';
+  const helicopter = '<path d="M4 3h13m-6.5 0v4M2 8l4 3 2-4h4a5 5 0 0 1 5 5v1H7l-5-3V8m7 5-1 4m6-4 1 4m-9 0h11"/>';
+  const artwork = {
+    RTW: van + wheels + cross, KTW: van + wheels + stretcher,
+    NEF: car + wheels + '<path d="M10 1v4M8 3h4"/>',
+    ITW: '<path d="M2 14V4h11v4h2l3 3v3h-1m-4 0H8m-4 0H2m2-4h2l1-2 1 4 1-2h2"/>' + wheels,
+    RTH: helicopter, HVO: car + wheels
+  };
+  const group = { REF: "NEF", VEF: "NEF", ITH: "RTH", FR: "HVO" }[type] || type;
+  return `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" focusable="false">${artwork[group] || car + wheels}</svg>`;
 }
 
 function renderHospitalMarkers() {
@@ -361,9 +414,7 @@ function vehicleAtHomeStation(vehicle) {
 }
 
 function incidentHasRadioAttention(incident) {
-  const hasTransportDestinationRequest = activeTransportRequests(incident).length > 0;
-  if (!incidentHasDisposition(incident) || hasTransportDestinationRequest || incident.modClinicTargets > 0
-      || incident.modAttention?.length || openReportedAssistanceNeeds(incident).length) return true;
+  if (incidentNeedsDispositionAttention(incident)) return true;
   return incident.assigned.some((id) => {
     const vehicle = state.vehicles.find((unit) => unit.id === id);
     return [0, 5].includes(vehicle?.radioStatus) && radioIncidentId(vehicle, vehicle.radioStatus) === incident.id;
@@ -376,50 +427,103 @@ function incidentHasVehicleStatus(incident, status) {
 
 function stationPopupContent(station) {
   const wrapper = document.createElement("div");
-  wrapper.className = "map-popup-actions";
-  const title = document.createElement("strong");
-  title.textContent = station.label;
-  wrapper.append(title);
-  const vehicles = state.vehicles.filter((vehicle) => vehicle.stationId === station.id && vehicle.status !== 6 && !vehicle.awaitingSupportDeparture);
-  if (!vehicles.length) {
-    appendTextBlock(wrapper, "p", "Keine aktiven Fahrzeuge.");
-    return wrapper;
-  }
-  vehicles.forEach((vehicle) => {
-    appendTextBlock(wrapper, "p", `${vehicle.name}: Status ${vehicle.status} - ${vehicle.statusText}`);
-  });
+  wrapper.className = "map-popup-card";
+  const header = mapPopupHeader(station.label);
+  const count = document.createElement("small");
+  count.className = "station-popup-count";
+  header.append(count);
+  const list = document.createElement("ul");
+  list.className = "station-popup-vehicles";
+  list.tabIndex = 0;
+  list.setAttribute("aria-label", "Fahrzeuge der Wache");
+  L.DomEvent.disableScrollPropagation(list);
+  wrapper.append(header, list);
   return wrapper;
+}
+
+function updateStationPopupVehicles(content, station) {
+  const list = content.querySelector(".station-popup-vehicles");
+  list.style.maxHeight = `${Math.max(56, Math.min(220, state.map.getSize().y - 154))}px`;
+  const vehicles = state.vehicles.filter((vehicle) => vehicle.stationId === station.id && vehicle.status !== 6 && !vehicle.awaitingSupportDeparture);
+  const signature = JSON.stringify(vehicles.map(({ name, shortName, status, statusText, type }) =>
+    [name, shortName, status, statusText, type]));
+  if (signature === list.dataset.signature) return;
+  list.dataset.signature = signature;
+  content.querySelector(".station-popup-count").textContent = vehicles.length === 1 ? "1 Fahrzeug im Dienst" : `${vehicles.length} Fahrzeuge im Dienst`;
+  const scrollTop = list.scrollTop;
+  list.replaceChildren();
+  if (!vehicles.length) appendTextBlock(list, "li", "Keine aktiven Fahrzeuge.");
+  for (const vehicle of vehicles) {
+    const row = document.createElement("li");
+    row.className = "station-popup-unit";
+    row.title = vehicle.name;
+    const info = document.createElement("span");
+    info.className = "map-popup-unit-info";
+    appendTextBlock(info, "strong", vehicle.shortName || vehicle.name);
+    appendTextBlock(info, "small", vehicle.statusText);
+    row.append(mapPopupStatus(vehicle.status), info, mapPopupVehicleType(vehicle.type));
+    list.append(row);
+  }
+  list.scrollTop = scrollTop;
+}
+
+function mapPopupHeader(title, detail) {
+  const header = document.createElement("div");
+  header.className = "map-popup-header";
+  appendTextBlock(header, "strong", title);
+  if (detail) appendTextBlock(header, "small", detail);
+  return header;
+}
+
+function mapPopupStatus(status) {
+  const badge = document.createElement("span");
+  badge.className = `map-popup-status status-${status}`;
+  badge.textContent = status;
+  badge.setAttribute("aria-label", `Status ${status}`);
+  return badge;
+}
+
+function mapPopupVehicleType(type) {
+  const badge = document.createElement("span");
+  badge.className = "map-popup-vehicle-type";
+  badge.textContent = type === "HVO" ? "HvO" : type;
+  return badge;
 }
 
 function vehiclePopupContent(vehicle) {
   const wrapper = document.createElement("div");
-  wrapper.className = "map-popup-actions";
-  const title = document.createElement("strong");
-  title.textContent = vehicle.name;
-  wrapper.append(title);
-  appendTextBlock(wrapper, "p", `Status ${vehicle.status}: ${vehicle.statusText}`);
-  if (vehicle.radioStatus) addPopupButton(wrapper, `Status ${vehicle.radioStatus} annehmen`, () => sendSpeechPrompt(vehicle.id));
-  if ([1, 2].includes(vehicle.status) && !vehicle.nextIncidentId) addPopupButton(wrapper, "Gebietsabsicherung", () => startCoveragePinSelection(vehicle.id));
-  if (vehicle.status === 1) addPopupButton(wrapper, "Status H", () => sendVehicleHome(vehicle.id));
+  wrapper.className = "map-popup-card";
+  const status = document.createElement("div");
+  status.className = "map-popup-vehicle-status";
+  status.append(mapPopupStatus(vehicle.status));
+  appendTextBlock(status, "span", vehicle.statusText);
+  status.append(mapPopupVehicleType(vehicle.type));
+  const actions = document.createElement("div");
+  actions.className = "map-popup-actions";
+  wrapper.append(mapPopupHeader(vehicle.name, vehicle.station), status, actions);
+  if (vehicle.radioStatus) addPopupButton(actions, `Status ${vehicle.radioStatus} annehmen`, () => sendSpeechPrompt(vehicle.id));
+  if ([1, 2].includes(vehicle.status) && !vehicle.nextIncidentId) addPopupButton(actions, "Gebietsabsicherung", () => startCoveragePinSelection(vehicle.id));
+  if (vehicle.status === 1) addPopupButton(actions, "Status H", () => sendVehicleHome(vehicle.id));
   if (vehicle.status === 3) {
-    addPopupButton(wrapper, "Status E", () => abortVehicleMission(vehicle.id));
-    addPopupButton(wrapper, vehicle.routeMeta?.signal ? "ohne Sondersignal weiter" : "mit Sondersignal weiter", () => toggleVehicleSignal(vehicle.id));
+    addPopupButton(actions, vehicle.routeMeta?.signal ? "Ohne Sondersignal weiter" : "Mit Sondersignal weiter", () => toggleVehicleSignal(vehicle.id));
+    addPopupButton(actions, "Status E", () => abortVehicleMission(vehicle.id));
   }
   if (vehicle.status === 4 && vehicle.type === "RTW") {
     const incident = state.incidents.find((item) => item.id === vehicle.incidentId);
     const patient = incident ? patientForVehicle(vehicle, incident) : null;
     if (patient?.awaitingKtwHandover && !patient.rtwMustTransport) {
-      addPopupButton(wrapper, "selbst transportieren", () => forceRtwTransport(vehicle.id));
+      addPopupButton(actions, "Selbst transportieren", () => forceRtwTransport(vehicle.id));
     }
   }
   if ((vehicle.status === 2 || vehicle.status === 8) && vehicle.nextIncidentId) {
-    addPopupButton(wrapper, "mit Sondersignal zum Auftrag", () => toggleVehicleSignal(vehicle.id));
+    addPopupButton(actions, "Mit Sondersignal zum Auftrag", () => toggleVehicleSignal(vehicle.id));
   }
-  if (vehicle.status === 7 && !vehicle.boundTransportVehicleId) addPopupButton(wrapper, "Zielortwechsel", () => changeTransportDestination(vehicle.id));
-  if (vehicle.supportGroupId) addPopupButton(wrapper, "SEG / UGRD einrücken", () => recallSupportGroupVehicle(vehicle.id));
-  if (canAskAccompanyingDoctorRelease(vehicle)) addPopupButton(wrapper, "Abkömmlich?", () => askAccompanyingDoctorRelease(vehicle.id));
-  if (canReleaseAccompanyingDoctor(vehicle)) addPopupButton(wrapper, "abkömmlich freimelden", () => releaseAccompanyingDoctor(vehicle.id));
-  if (vehicle.status === 8) addPopupButton(wrapper, "einsatzklar?", () => askVehicleReadiness(vehicle.id));
+  if (canSwitchWeatherVehicle(vehicle) && !(vehicle.type === "NEF" && vehicle.weatherGrounded)) addPopupButton(actions, weatherVehicleActionLabel(vehicle), () => switchWeatherVehicle(vehicle.id));
+  if (vehicle.status === 7 && !vehicle.boundTransportVehicleId) addPopupButton(actions, "Zielortwechsel", () => changeTransportDestination(vehicle.id));
+  if (vehicle.supportGroupId) addPopupButton(actions, "SEG / UGRD einrücken", () => recallSupportGroupVehicle(vehicle.id));
+  if (canAskAccompanyingDoctorRelease(vehicle)) addPopupButton(actions, "Abkömmlich?", () => askAccompanyingDoctorRelease(vehicle.id));
+  if (canReleaseAccompanyingDoctor(vehicle)) addPopupButton(actions, "Abkömmlich freimelden", () => releaseAccompanyingDoctor(vehicle.id));
+  if (vehicle.status === 8) addPopupButton(actions, "Einsatzklar?", () => askVehicleReadiness(vehicle.id));
   return wrapper;
 }
 
@@ -480,6 +584,10 @@ function releaseAccompanyingDoctor(vehicleId) {
   vehicle.routeMeta = null;
   logRadio(`${vehicle.name}: Status 1, Notarzt abkömmlich freigemeldet.`, "radio", incidentId);
   renderAll();
+}
+
+function weatherVehicleActionLabel(vehicle) {
+  return vehicle.type === "NEF" ? "Flugbetrieb wieder aufnehmen" : "Wetterabmeldung · Ersatz-NEF";
 }
 
 function addPopupButton(parent, label, handler) {
@@ -567,7 +675,6 @@ function addMapMarker(group, lat, lng, label, type, popup, { title = label, coun
 function clearMapLayers() {
   Object.values(state.layers).flat().forEach((layer) => layer.remove());
   state.layers = {
-    stations: [],
     hospitals: [],
     incidents: [],
     vehicles: [],
@@ -600,7 +707,10 @@ function renderIncidents() {
   renderIncidentTabCounts(active);
   const visible = active
     .filter((incident) => incidentListBucket(incident) === state.incidentFilter)
-    .sort((a, b) => (b.createdAtAbsoluteMinute ?? b.createdAtMinute ?? 0) - (a.createdAtAbsoluteMinute ?? a.createdAtMinute ?? 0));
+    .map((incident) => ({ incident, attention: incidentHasRadioAttention(incident) }))
+    .sort((a, b) => Number(b.attention) - Number(a.attention)
+      || (b.incident.createdAtAbsoluteMinute ?? b.incident.createdAtMinute ?? 0) - (a.incident.createdAtAbsoluteMinute ?? a.incident.createdAtMinute ?? 0))
+    .map(({ incident }) => incident);
 
   if (!visible.length) {
     el.incidentList.className = "incident-list empty-state";
@@ -611,25 +721,22 @@ function renderIncidents() {
   el.incidentList.className = "incident-list";
   el.incidentList.innerHTML = "";
   renderIncidentsCollapsible(visible);
-  restoreIncidentListScroll(previousScrollTop);
+  el.incidentList.scrollTop = previousScrollTop;
+  if (state.incidentToRevealId === state.selectedIncidentId && state.incidentToRevealId) {
+    el.incidentList.querySelector(".incident-card.active")?.querySelector(".incident-summary")
+      ?.scrollIntoView({ block: "start", inline: "nearest" });
+    state.incidentToRevealId = null;
+  }
 }
 
 function selectIncidentFromMapOrList(incident) {
+  if (incident.status === "geschlossen") return;
   state.selectedIncidentId = incident.id;
+  state.incidentToRevealId = incident.id;
   state.incidentFilter = incidentListBucket(incident);
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.filter === state.incidentFilter);
   });
-}
-
-function restoreIncidentListScroll(scrollTop) {
-  if (!el.incidentList || !Number.isFinite(scrollTop)) return;
-  const restore = () => {
-    const maxScroll = Math.max(0, el.incidentList.scrollHeight - el.incidentList.clientHeight);
-    el.incidentList.scrollTop = Math.min(scrollTop, maxScroll);
-  };
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(restore);
-  else restore();
 }
 
 function incidentListBucket(incident) {
@@ -662,7 +769,8 @@ function renderIncidentTabCounts(active) {
 }
 
 function incidentNeedsDispositionAttention(incident) {
-  if (!incidentHasDisposition(incident)) return true;
+  if (incidentDispositionNeedsAttention(incident)) return true;
+  if (incident.ktwHandoverDecision || incident.itwSubstitutionDecision) return true;
   if (incident.modAttention?.length || incident.modClinicTargets > 0) return true;
   if (tna.requestTime(incident) !== null) return true;
   if (activeTransportRequests(incident).length) return true;
@@ -702,7 +810,7 @@ function renderIncidentsCollapsible(visible) {
     summary.innerHTML = `
       <strong class="incident-location">${escapeHtml(cityFirst)}</strong>
       <small>${escapeHtml(incident.keyword)}</small>
-      <span class="incident-meta">${tnaBadge}${patientBadge}<span class="incident-state">${escapeHtml(incidentElapsedLabel(incident))} · ${escapeHtml(incident.status)}</span></span>
+      <span class="incident-meta">${tnaBadge}${patientBadge}<span class="incident-state">${plannedTransportBookingActive(incident) && !incidentHasDisposition(incident) ? `Bestellt · ${plannedTransportBookingLabel(incident)}` : `${escapeHtml(incidentElapsedLabel(incident))} · ${escapeHtml(incident.status)}`}</span></span>
     `;
     summary.addEventListener("click", () => {
       if (isOpen) state.selectedIncidentId = null;
@@ -720,6 +828,7 @@ function renderIncidentsCollapsible(visible) {
 
     const details = document.createElement("div");
     details.className = "incident-details";
+    if (plannedTransportBookingActive(incident)) appendTextBlock(details, "p", `Bestellte Transportzeit: ${plannedTransportBookingLabel(incident)}`);
     if (!isManv) {
       details.append(renderIncidentVehicleStatus(incident));
       const destinationInfo = renderIncidentDestinationInfo(incident);
@@ -731,7 +840,8 @@ function renderIncidentsCollapsible(visible) {
       details.append(renderPatientAssignments(incident));
     }
     (isManv ? [] : pendingDispatchVehicles(incident)).forEach((vehicle) => {
-      appendTextBlock(details, "p", `${vehicle.name} meldet: noch ca. ${remainingDispatchMinutes(vehicle)} min bis Ausrücken.`);
+      const report = responderTurnoutReply(vehicle) || `noch ca. ${remainingDispatchMinutes(vehicle)} min bis Ausrücken`;
+      appendTextBlock(details, "p", `${vehicle.name} meldet: ${report}.`);
       const replacementButton = document.createElement("button");
       replacementButton.type = "button";
       replacementButton.textContent = `anderes Auto statt ${vehicle.name}`;
@@ -777,6 +887,13 @@ function renderIncidentsCollapsible(visible) {
         connect.textContent = "TNA verbinden";
         connect.addEventListener("click", () => tna.connect(incident.id));
         tnaRow.append(connect);
+      }
+      const reason = tna.requestReason(incident);
+      if (reason) {
+        const reasonText = document.createElement("span");
+        reasonText.className = "tna-request-reason";
+        reasonText.textContent = reason;
+        tnaRow.append(reasonText);
       }
       details.append(tnaRow);
     }
@@ -964,7 +1081,7 @@ function applyNoElrdDecision(incidentId) {
       }
     }
   }
-  logRadio(`${incident.keyword}: ELRD nicht erforderlich.`, "radio", incident.id);
+  logRadio(`${incident.keyword}: Kein ELRD verfügbar.`, "radio", incident.id);
   renderAll();
 }
 
@@ -1283,7 +1400,7 @@ function renderIncidentVehicleStatus(incident) {
   vehicles.forEach((vehicle) => {
     const line = document.createElement("span");
     line.className = "incident-vehicle-chip";
-    line.innerHTML = `<b>${escapeHtml(vehicle.shortName || vehicle.name)}</b><em class="status-pill status-${vehicle.status}">${vehicle.status}</em><small>${escapeHtml(vehicle.statusText)}${vehicle.radioStatus ? ` | ${vehicle.radioStatus === 0 ? "dringender Sprechwunsch" : "Sprechwunsch"} ${vehicle.radioStatus}` : ""}</small>`;
+    line.innerHTML = `<b title="${escapeHtml(vehicle.name)}">${escapeHtml(vehicle.shortName || vehicle.name)}</b><em class="status-pill status-${vehicle.status}">${vehicle.status}</em><small>${escapeHtml(vehicle.statusText)}${vehicle.radioStatus ? ` | ${vehicle.radioStatus === 0 ? "dringender Sprechwunsch" : "Sprechwunsch"} ${vehicle.radioStatus}` : ""}</small>`;
     wrapper.append(line);
   });
   return wrapper;
@@ -1366,12 +1483,22 @@ function renderTransportDestinationNotice(incident, requests = activeTransportRe
   return box;
 }
 
-function openTransportDestinationDialog(incidentId) {
+function openTransportDestinationDialog(incidentId, requestId = "") {
   const incident = state.incidents.find((item) => item.id === incidentId);
   if (!incident || !el.transportDestinationDialog) return;
+  const requests = transportRequestsForDialog(incident, requestId);
+  if (!requests.length) return;
   el.transportDestinationDialog.dataset.incidentId = incident.id;
-  renderTransportDestinationDialog(incident, activeTransportRequests(incident), true);
+  el.transportDestinationDialog.dataset.requestId = requestId;
+  renderTransportDestinationDialog(incident, requests, true);
   showDialog(el.transportDestinationDialog);
+  if (requestId && el.transportDestinationBody) el.transportDestinationBody.scrollTop = 0;
+}
+
+function transportRequestsForDialog(incident, requestId) {
+  const requests = activeTransportRequests(incident);
+  const first = requests.find((request) => request.id === requestId);
+  return first ? [first, ...requests.filter((request) => request !== first)] : requests;
 }
 
 function renderTransportDestinationDialogIfOpen() {
@@ -1382,7 +1509,7 @@ function renderTransportDestinationDialogIfOpen() {
     el.transportDestinationDialog.close();
     return;
   }
-  const requests = activeTransportRequests(incident);
+  const requests = transportRequestsForDialog(incident, el.transportDestinationDialog.dataset.requestId);
   if (!requests.length) {
     el.transportDestinationDialog.close();
     return;
@@ -1588,7 +1715,7 @@ function currentTreatmentCap(patient, incident, assignedVehicles = null) {
   const hasDoctorSupport = assigned.some((vehicle) => isDoctorVehicle(vehicle.type));
   const hasRthSupport = assigned.some((vehicle) => isAirMedicalVehicle(vehicle.type));
   const hasRefSupport = assigned.some((vehicle) => vehicle.type === "REF");
-  const hasElrdSupport = assigned.some((vehicle) => vehicle.type === "ELRD");
+  const hasElrdSupport = assigned.some((vehicle) => isElrdVehicle(vehicle.type));
   const waitingOnlyForTransport = missing.every((type) => ["RTW", "KTW", "ITW"].includes(type));
   if (hasRthSupport && waitingOnlyForTransport) return { cap: 1, support: false };
   if (hasDoctorSupport && waitingOnlyForTransport) return { cap: 0.8, support: true };
@@ -1850,7 +1977,9 @@ function renderDialogVehicles(call, incident = null) {
     .filter((vehicle) => {
       if (assignedIds.has(vehicle.id)) return false;
       if (vehicle.supportGroupId && state.supportGroupStates[vehicle.supportGroupId]?.incidentId) return false;
-      if (state.dialogVehicleTypeFilter !== "all" && vehicle.type !== state.dialogVehicleTypeFilter) return false;
+      if (state.dialogVehicleTypeFilter !== "all" && vehicle.type !== state.dialogVehicleTypeFilter
+          && !(state.dialogVehicleTypeFilter === "NEF" && vehicle.type === "LNA")
+          && !(state.dialogVehicleTypeFilter === "ELRD" && vehicle.type === "ORGL")) return false;
       if (vehicle.foreign) return state.showForeignVehiclesInDialog && foreignVehicleAvailableForDisposition(vehicle);
       return isAlarmable(vehicle) || isPendingStatusC(vehicle) || vehicle.status === 3;
     })
@@ -1866,7 +1995,7 @@ function renderDialogVehicles(call, incident = null) {
       const distanceText = `${distanceToCall(vehicle, call).toFixed(1).replace(".", ",")} km Luftlinie`;
       const travelTime = dialogTravelTimeStatus(vehicle, call);
       const isSelected = state.selectedDialogVehicleIds.has(vehicle.id);
-      const ugrdBadge = vehicle.ugrdAvailabilityProbability === undefined ? ""
+      const ugrdBadge = vehicle.ugrdAvailabilityProbability === undefined || ["LNA", "ORGL"].includes(vehicle.type) ? ""
         : `<span class="dialog-ugrd-badge" title="Ausrückwahrscheinlichkeit auf Wache: ${Math.round(normalizeProbability(vehicle.ugrdAvailabilityProbability, 1) * 100)} %">UGRD</span>`;
       row.type = "button";
       row.setAttribute("aria-pressed", String(isSelected));
@@ -2078,7 +2207,7 @@ function automaticDispositionVehicle(vehicle, { allowUgrd = false } = {}) {
 function nearestFreeVehicleOfTypes(call, types, assignedIds, options) {
   const typeSet = new Set(types);
   return state.vehicles
-    .filter((vehicle) => automaticDispositionVehicle(vehicle, options) && !assignedIds.has(vehicle.id)
+    .filter((vehicle) => vehicle.status !== 3 && automaticDispositionVehicle(vehicle, options) && !assignedIds.has(vehicle.id)
       && typeSet.has(vehicle.type) && (vehicle.foreign ? foreignVehicleAvailableForDisposition(vehicle) : isAlarmable(vehicle)))
     .sort((a, b) => distanceToCall(a, call) - distanceToCall(b, call))[0];
 }
@@ -2165,9 +2294,10 @@ function renderVehicles() {
     const summary = document.createElement("button");
     summary.type = "button";
     summary.className = "vehicle-summary";
+    summary.setAttribute("aria-expanded", String(isOpen));
     summary.innerHTML = `
       <em class="vehicle-status-strip status-${vehicleDisplayStatus(vehicle)}">${vehicleDisplayStatus(vehicle)}</em>
-      <strong>${escapeHtml(displayName)}</strong>
+      <strong title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</strong>
       <span class="vehicle-type-label vehicle-type-${escapeHtml(vehicle.type)}">${escapeHtml(vehicle.type)}</span>
       <span class="vehicle-station-name">${escapeHtml(vehicle.station)}</span>
       ${vehicle.ugrdAvailabilityProbability !== undefined || vehicle.supportGroupId ? ""
@@ -2181,6 +2311,11 @@ function renderVehicles() {
     if (isOpen) {
       const details = document.createElement("div");
       details.className = "vehicle-details";
+      const station = document.createElement("p");
+      station.className = "vehicle-detail-station";
+      appendTextBlock(station, "span", "Wache");
+      appendTextBlock(station, "strong", vehicle.station);
+      details.append(station);
       appendTextBlock(details, "p", `${vehicle.statusText}${vehicle.radioMessage ? ` | ${vehicle.radioMessage}` : ""}`);
       if (vehicle.shortName && vehicle.shortName !== vehicle.name) appendTextBlock(details, "p", `FRN: ${vehicle.name}`);
       if (preShiftNotice) appendTextBlock(details, "p", preShiftNotice.text);
@@ -2196,6 +2331,7 @@ function renderVehicles() {
       if (vehicle.status === 1) addVehicleAction(actions, "Status H", () => sendVehicleHome(vehicle.id));
       if (vehicle.status === 3) addVehicleAction(actions, "Einsatzabbruch (E)", () => abortVehicleMission(vehicle.id));
       if (preShiftNotice?.actionable) addVehicleAction(actions, "Anruf vor Schichtbeginn?", () => askPreShiftAvailability(vehicle.id));
+      if (canSwitchWeatherVehicle(vehicle) && !(vehicle.type === "NEF" && vehicle.weatherGrounded)) addVehicleAction(actions, weatherVehicleActionLabel(vehicle), () => switchWeatherVehicle(vehicle.id));
       if (vehicle.status === 7 && !vehicle.boundTransportVehicleId) addVehicleAction(actions, "Zielort ändern", () => changeTransportDestination(vehicle.id));
       if (vehicle.supportGroupId) addVehicleAction(actions, "SEG / UGRD einrücken", () => recallSupportGroupVehicle(vehicle.id));
       if (canReleaseAccompanyingDoctor(vehicle)) addVehicleAction(actions, "abkömmlich frei", () => releaseAccompanyingDoctor(vehicle.id));
@@ -2210,7 +2346,7 @@ function renderVehicles() {
 
 function shiftSummaryBadgesHtml(vehicle) {
   const intervals = vehicleShiftIntervals(vehicle);
-  const ended = vehicle.shiftWarning || !intervals.some((interval) => interval.active)
+  const ended = vehicle.status !== 6 && vehicle.shiftWarning
     ? intervals.filter((interval) => interval.expired).sort((a, b) => a.minutesSinceEnd - b.minutesSinceEnd)[0] : null;
   const chips = intervals.map((interval) => {
     const classes = [

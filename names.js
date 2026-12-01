@@ -82,8 +82,8 @@
 
   function applyDynamicNamePlaceholders(value) {
     if (value === null || value === undefined) return value;
-    return String(value).replace(/\*(F_Vorname|H_Vorname|F_Nachname|H_Nachname|Vorname|Nachname|Name)\*/gi, (_match, token) => {
-      const key = String(token).toLowerCase();
+    return String(value).replace(/\*([FH]_(?:Vorname|Nachname)|(?:Vorname|Nachname)(?:_[FH])?|Name)\*/gi, (_match, token) => {
+      const key = token.toLowerCase().replace(/^(vorname|nachname)_([fh])$/, "$2_$1");
       if (key === "f_vorname") return randomFemaleFirstName();
       if (key === "h_vorname") return randomMaleFirstName();
       if (key === "f_nachname") return randomTitledLastNameForGender("female");

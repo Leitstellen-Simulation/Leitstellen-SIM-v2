@@ -155,6 +155,7 @@
         <section class="map-settings" id="se-settings" role="tabpanel" aria-labelledby="se-tab-settings" hidden>
           <h2>Karteneinstellungen</h2>
           <label>Kartenname <input id="se-map-name" value="Neue Karte"></label>
+          <label>Ersteller <input id="se-map-creator" maxlength="100" autocomplete="off"></label>
           <fieldset class="map-radio-settings">
             <legend>Funkmeldung beim Ausrücken (Status 3)</legend>
             <label>Mit Sondersignal
@@ -200,7 +201,7 @@
         <form method="dialog" id="se-point-form" class="modal-card editor-point-dialog">
           <header class="modal-header">
             <h2 id="se-form-title">Punkt bearbeiten</h2>
-            <button id="se-cancel-edit" class="icon-button" value="cancel" type="submit" aria-label="Schließen">x</button>
+            <button id="se-cancel-edit" class="icon-button" value="cancel" type="submit" formnovalidate aria-label="Schließen">x</button>
           </header>
           <div class="modal-body editor-dialog-body">
             <input id="se-type" type="hidden" value="station">
@@ -262,6 +263,11 @@
                 <label>Funkrufname lang <input id="se-unit-name" placeholder="Rettung Regensburg 71/1"></label>
                 <label>Funkrufname kurz <input id="se-unit-short" placeholder="RT R 71/1"></label>
                 <label>Schichtzeit <input id="se-unit-shift" placeholder="7-19, 19-7"></label>
+                <div id="se-unit-weather-fallback" hidden>
+                  <label><input id="se-unit-weather-enabled" type="checkbox"> Bei Flugwetter-Abmeldung auf NEF wechseln</label>
+                  <label>NEF-Funkrufname lang <input id="se-unit-weather-name"></label>
+                  <label>NEF-Funkrufname kurz <input id="se-unit-weather-short"></label>
+                </div>
                 <label id="se-unit-availability-row" hidden><span id="se-unit-availability-label">Ausrückwahrscheinlichkeit (%)</span> <input id="se-unit-responder-availability" type="number" min="0" max="100" step="1" placeholder="100"></label>
                 <label id="se-unit-turnout-row" hidden>Ausrückezeit ab Wache (Sollwert in min) <input id="se-unit-turnout" type="number" min="0" max="90" step="0.1" placeholder="Standardzeit"></label>
                 <button id="se-add-unit" type="button">Fahrzeug hinzufügen</button>
@@ -276,8 +282,8 @@
             </section>
           </div>
           <footer class="modal-footer">
-            <button value="cancel" type="submit">Abbrechen</button>
-            <button id="se-add" class="primary-action" type="button">Punkt speichern</button>
+            <button value="cancel" type="submit" formnovalidate>Abbrechen</button>
+            <button id="se-add" class="primary-action" type="button">Punkt übernehmen</button>
           </footer>
         </form>
       </dialog>
@@ -285,7 +291,7 @@
         <form method="dialog" class="modal-card editor-point-dialog">
           <header class="modal-header">
             <h2 id="se-support-title">Komponente bearbeiten</h2>
-            <button id="se-cancel-support" class="icon-button" value="cancel" type="submit" aria-label="Schließen">x</button>
+            <button id="se-cancel-support" class="icon-button" value="cancel" type="submit" formnovalidate aria-label="Schließen">x</button>
           </header>
           <div class="modal-body editor-dialog-body">
             <section class="editor-subform">
@@ -295,7 +301,7 @@
                 <select id="se-support-kind">
                   <option value="ugrd" hidden>Bestehende UGRD-Gruppe</option>
                   <option value="treatment">SEG Behandlung · 1 GW-SAN</option>
-                  <option value="transport">SEG Transport · 2 KTW</option>
+                  <option value="transport">SEG Transport</option>
                   <option value="sanel">UG SanEL · 1 UG-SanEL-Fahrzeug</option>
                 </select>
               </label>
@@ -307,6 +313,13 @@
             </section>
             <section class="editor-subform">
               <h3>Fahrzeuge der Komponente</h3>
+              <label id="se-support-transport-count-field" hidden>KTW der Komponente
+                <select id="se-support-transport-count">
+                  <option value="2">2 KTW</option>
+                  <option value="3">3 KTW</option>
+                  <option value="4">4 KTW</option>
+                </select>
+              </label>
               <div id="se-legacy-support-unit-form" class="unit-editor" hidden>
                 <label>Typ
                   <select id="se-support-unit-type">
@@ -336,7 +349,7 @@
             </section>
           </div>
           <footer class="modal-footer">
-            <button value="cancel" type="submit">Abbrechen</button>
+            <button value="cancel" type="submit" formnovalidate>Abbrechen</button>
             <button id="se-save-support" class="primary-action" type="button">Komponente übernehmen</button>
           </footer>
         </form>

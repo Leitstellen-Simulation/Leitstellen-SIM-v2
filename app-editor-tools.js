@@ -51,9 +51,22 @@ function openCoverageDialog() {
 }
 
 function renderCoverageDialog() {
-  const available = state.vehicles.filter((vehicle) => !vehicle.foreign && [1, 2].includes(vehicle.status) && !vehicle.nextIncidentId && !vehicle.coverageDispatch);
+  const available = state.vehicles.filter((vehicle) => !vehicle.foreign && [1, 2].includes(vehicle.status) && !vehicle.nextIncidentId && !vehicle.coverageDispatch && !vehicleTurnoutLocked(vehicle));
   el.coverageList.innerHTML = "";
-  if (!available.length) {
+  const groups = (state.center.supportGroups || []).filter((group) => supportGroupCanAlarm(group));
+  for (const group of groups) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = `${supportGroupDisplayName(group)} · Ziel auf Karte wählen`;
+    button.addEventListener("click", () => {
+      state.pendingCoverageVehicleId = null;
+      state.pendingCoverageGroupId = group.id;
+      el.coverageDialog.close();
+      logRadio(`${supportGroupDisplayName(group)}: Ziel-Pin für Gebietsabsicherung auf die Karte setzen.`, "radio");
+    });
+    el.coverageList.append(button);
+  }
+  if (!available.length && !groups.length) {
     el.coverageList.className = "coverage-list empty-state";
     el.coverageList.textContent = "Keine freien Fahrzeuge für Gebietsabsicherung verfügbar.";
     return;
@@ -89,16 +102,15 @@ function renderCoverageDialog() {
 function sendVehicleToCoverage(vehicleId, pointId) {
   const vehicle = state.vehicles.find((unit) => unit.id === vehicleId);
   const point = state.coveragePoints.find((item) => item.id === pointId);
-  if (!vehicle || !point || ![1, 2].includes(vehicle.status)) return;
-  vehicle.coveragePointId = point.id;
-  vehicle.coveragePoint = point;
+  if (!vehicle || !point || ![1, 2].includes(vehicle.status) || vehicle.nextIncidentId || vehicle.coverageDispatch || vehicleTurnoutLocked(vehicle)) return;
   scheduleCoverageDispatch(vehicle, point);
   renderCoverageDialog();
 }
 
 function startCoveragePinSelection(vehicleId) {
   const vehicle = state.vehicles.find((unit) => unit.id === vehicleId);
-  if (!vehicle || ![1, 2].includes(vehicle.status) || vehicle.nextIncidentId) return;
+  if (!vehicle || ![1, 2].includes(vehicle.status) || vehicle.nextIncidentId || vehicle.coverageDispatch || vehicleTurnoutLocked(vehicle)) return;
+  state.pendingCoverageGroupId = null;
   state.pendingCoverageVehicleId = vehicle.id;
   state.selectedVehicleId = vehicle.id;
   vehicle.statusText = "Gebietsabsicherung: Ziel-Pin auf Karte setzen";
@@ -116,19 +128,20 @@ function sendVehicleToCoveragePin(vehicleId, latlng) {
     lng: latlng.lng
   };
   state.pendingCoverageVehicleId = null;
-  vehicle.coveragePointId = point.id;
-  vehicle.coveragePoint = point;
   scheduleCoverageDispatch(vehicle, point);
 }
 
 function scheduleCoverageDispatch(vehicle, point) {
-  if (!vehicle || !point || ![1, 2].includes(vehicle.status)) return;
+  if (!vehicle || !point || ![1, 2].includes(vehicle.status) || vehicle.nextIncidentId || vehicle.coverageDispatch || vehicleTurnoutLocked(vehicle)) return;
   vehicle.coveragePointId = point.id;
   vehicle.coveragePoint = point;
   vehicle.coverageDispatch = { pointId: point.id };
   const startCoverageRun = () => {
     if (vehicle.coveragePointId !== point.id || ![1, 2].includes(vehicle.status)) return;
     vehicle.coverageDispatch = null;
+    vehicle.pendingDispatchUntil = null;
+    vehicle.pendingDispatchDelay = null;
+    if (vehicle.supportGroupId) vehicle.awaitingSupportDeparture = false;
     vehicle.status = 3;
     vehicle.statusText = `Gebietsabsicherung ${point.label}`;
     triggerRadioStatus(vehicle, 5, "Status 3, Gebietsabsicherung.");
@@ -137,11 +150,35 @@ function scheduleCoverageDispatch(vehicle, point) {
   };
 
   if (vehicle.status === 2) {
-    const delay = turnoutDelayMinutes(vehicle);
-    vehicle.statusText = `Gebietsabsicherung alarmiert, rueckt in ca. ${delay} min aus`;
-    logRadio(`${vehicle.name}: Gebietsabsicherung ${point.label}, Ausruecken in ca. ${delay} Minute(n).`, "radio");
+    const ugrd = vehicle.ugrdAvailabilityProbability !== undefined;
+    const responder = !ugrd && isStabilizerVehicle(vehicle.type);
+    const turnout = turnoutDelayMinutes(vehicle);
+    const delay = responder ? Math.min(turnout, RESPONDER_TURNOUT_LIMIT_MINUTES) : turnout;
+    if (ugrd || responder) {
+      const availability = ugrd ? vehicle.ugrdAvailabilityProbability : vehicle.responderAvailabilityProbability;
+      const nominal = configuredUgrdTurnoutMinutes(vehicle);
+      const deadline = responder ? RESPONDER_TURNOUT_LIMIT_MINUTES : nominal === null ? delay : Math.round(nominal * 150) / 100;
+      const responds = Math.random() < normalizeProbability(availability ?? 1, 1);
+      const reply = `Rückmeldung in spätestens ${deadline} min`;
+      vehicle.statusText = `Gebietsabsicherung alarmiert, ${reply}`;
+      logRadio(`${vehicle.name}: Gebietsabsicherung ${point.label}, ${reply}.`, "radio");
+      scheduleDispatchTimer(vehicle, responds ? delay : deadline, responds ? startCoverageRun : () => {
+        if (vehicle.coveragePointId !== point.id) return;
+        vehicle.coverageDispatch = null;
+        vehicle.coveragePointId = null;
+        vehicle.coveragePoint = null;
+        vehicle.pendingDispatchUntil = null;
+        vehicle.pendingDispatchDelay = null;
+        const lockout = lockVehicleAfterFailedTurnout(vehicle);
+        logRadio(`${vehicle.name}: Zur Gebietsabsicherung nicht ausgerückt. ${lockout} min nicht verfügbar.`, "urgent");
+        renderAll();
+      });
+    } else {
+      vehicle.statusText = `Gebietsabsicherung alarmiert, rückt in ca. ${delay} min aus`;
+      logRadio(`${vehicle.name}: Gebietsabsicherung ${point.label}, Ausrücken in ca. ${delay} min.`, "radio");
+      scheduleDispatchTimer(vehicle, delay, startCoverageRun);
+    }
     renderAll();
-    scheduleDispatchTimer(vehicle, delay, startCoverageRun);
     return;
   }
 

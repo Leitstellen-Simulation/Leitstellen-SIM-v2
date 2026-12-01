@@ -24,8 +24,8 @@ function supportGroupUnits(group) {
   const kind = supportGroupKind(group);
   if (kind === "ugrd") return configured;
   const type = { treatment: "GW-SAN", transport: "KTW", sanel: "UG-SANEL" }[kind];
-  const count = kind === "transport" ? 2 : 1;
   const matching = configured.filter((unit) => unit.type === type);
+  const count = kind === "transport" ? Math.max(2, Math.min(4, matching.length)) : 1;
   return Array.from({ length: count }, (_, index) => matching[index]
     || { id: `${kind}-${index + 1}`, type, name: `${group.label || SUPPORT_COMPONENT_LABELS[kind]} · ${type}${count > 1 ? ` ${index + 1}` : ""}` });
 }
@@ -131,7 +131,7 @@ function hospitalMapMarkerTitle(entries) {
 
 async function fetchMapOverview(mapId, { signal } = {}) {
   const url = `/api/maps/${encodeURIComponent(mapId)}`;
-  const response = await fetch(`${url}?view=overview`, { signal });
+  const response = await fetch(`${url}?view=overview`, { signal, cache: "no-store" });
   if (!response.ok) throw new Error(`Karte konnte nicht geladen werden (${response.status}).`);
   const data = await response.json();
   return data.map ? { ...data, url } : { map: data, osmRevision: null, url };

@@ -25,6 +25,7 @@ const el = Object.fromEntries([
   "add-variant", "variant-list", "current-variant-title", "remove-variant",
   "variant-label", "variant-weight", "variant-report", "variant-situation-report", "variant-assistance-reason",
   "tab-variants", "variant-fw", "variant-pol", "variant-signal", "variant-no-elrd", "variant-no-elrd-field",
+  "variant-skip-ktw-handover", "variant-skip-ktw-handover-field",
   "variant-tna-probability", "variant-tna-fields", "variant-patients",
   "add-patient", "patient-list", "patient-label", "patient-options", "patient-condition-report", "departments",
   "patient-acuity", "patient-signal", "patient-no-transport", "patient-no-transport-text", "patient-doctor-required",
@@ -140,7 +141,7 @@ async function loadIncidents() {
     const response = await fetch(incidentCatalogUrl(), { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    const revision = response.headers.get("ETag");
+    const revision = response.headers.get("ETag")?.replace(/-(?:gzip|zstd)"$/, '"');
     if (!revision || !Array.isArray(data) || data.some((item) => !item || typeof item !== "object" || Array.isArray(item))) {
       throw new Error("Ungültiger Einsatzkatalog");
     }
@@ -379,7 +380,7 @@ async function persistIncidents(next, errorMessage) {
       setCatalogStatus(`${errorMessage} Der Katalog wurde inzwischen geändert. Offene Änderungen kopieren und die Seite neu laden.`, "error");
       return false;
     }
-    const revision = response.headers.get("ETag");
+    const revision = response.headers.get("ETag")?.replace(/-(?:gzip|zstd)"$/, '"');
     if (!response.ok || !revision) throw new Error(`HTTP ${response.status}`);
     state.incidents = next;
     state.catalogRevision = revision;
@@ -514,6 +515,7 @@ function fillVariantEditor() {
   el.tab_variants.textContent = manv ? "Varianten" : "Varianten & Patienten";
   el.variant_patients.hidden = manv;
   el.variant_no_elrd_field.hidden = manv;
+  el.variant_skip_ktw_handover_field.hidden = manv;
   el.variant_tna_fields.hidden = manv || variant?.patients?.length !== 1;
   el.current_variant_title.textContent = variant?.label || "Keine Variante";
   el.variant_label.value = variant?.label || "";
@@ -525,6 +527,7 @@ function fillVariantEditor() {
   el.variant_pol.checked = (variant?.requiredServices || []).includes("POL");
   el.variant_signal.checked = Boolean(variant?.signal);
   el.variant_no_elrd.checked = Boolean(variant?.noElrd);
+  el.variant_skip_ktw_handover.checked = variant?.skipKtwHandover === true;
   el.variant_tna_probability.value = Math.round(clampRuntimeProbability(variant?.tnaProbability) * 100);
 }
 
@@ -542,6 +545,7 @@ function syncSelectedVariant() {
   variant.signal = el.variant_signal.checked;
   if (!isManvCatalog()) {
     variant.noElrd = el.variant_no_elrd.checked;
+    variant.skipKtwHandover = el.variant_skip_ktw_handover.checked;
     if (variant.patients.length === 1) {
       variant.tnaProbability = clampRuntimeProbability(Number(el.variant_tna_probability.value) / 100);
     }
@@ -778,6 +782,7 @@ function legacyIncidentToDynamic(input) {
       requiredServices: variant.requiredServices || [],
       signal: Boolean(variant.signal),
       noElrd: Boolean(variant.noElrd),
+      skipKtwHandover: variant.skipKtwHandover === true,
       tnaProbability: clampRuntimeProbability(variant.tnaProbability),
       patients: variant.patients || []
     }))
@@ -798,6 +803,7 @@ function sanitizeVariant(variant, index) {
   };
   if (isManvCatalog()) return normalized;
   normalized.noElrd = Boolean(variant.noElrd);
+  if (variant.skipKtwHandover === true) normalized.skipKtwHandover = true;
   normalized.patients = Array.isArray(variant.patients) && variant.patients.length
     ? variant.patients.map(sanitizePatient)
     : [createEmptyPatient()];

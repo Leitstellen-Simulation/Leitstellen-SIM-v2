@@ -1,3 +1,4 @@
+const RESPONDER_TURNOUT_LIMIT_MINUTES = 5;
 const POST_TRANSPORT_CLEANUP_PROBABILITY = {
   KTW: 0.004,
   RTW: 0.008,
@@ -5,7 +6,7 @@ const POST_TRANSPORT_CLEANUP_PROBABILITY = {
   ITH: 0.006
 };
 const GLOBAL_TRAVEL_SPEED_FACTOR = 1.25;
-const DOCTOR_VEHICLE_TYPES = ["NEF", "VEF", "RTH", "ITH", "ITW"];
+const DOCTOR_VEHICLE_TYPES = ["LNA", "NEF", "VEF", "RTH", "ITH", "ITW"];
 const DOCTOR_REQUIREMENT_TYPES = ["NEF", "VEF", "RTH"];
 const AIR_MEDICAL_VEHICLE_TYPES = ["RTH", "ITH"];
 const ROAD_TRANSPORT_VEHICLE_TYPES = ["KTW", "RTW", "ITW"];
@@ -13,7 +14,7 @@ const TRANSPORT_VEHICLE_TYPES = ["KTW", "RTW", "RTH", "ITH", "ITW"];
 const ROAD_TRANSPORT_REQUIREMENT_TYPES = ["KTW", "RTW", "ITW"];
 const STABILIZER_VEHICLE_TYPES = ["HVO", "FR"];
 const DETERIORATION_SUPPORT_VEHICLE_TYPES = ["HVO", "FR", "ELRD"];
-const SUPPORT_GROUP_LOCKOUT_MINUTES = 45;
+
 
 function simMinuteNow() {
   return Number.isFinite(state.absoluteMinute) ? state.absoluteMinute : state.minute;
@@ -71,10 +72,10 @@ function logDispatchAlarm(incidentId, message, kind, alarmBatch, vehicleCount = 
   else if (!alarmBatch.summarized) alarmBatch.entries.push({ message, kind, vehicleCount });
 }
 
-function alarmSupportGroup(groupId, incidentId, alarmBatch) {
+function alarmSupportGroup(groupId, incidentId, alarmBatch, coveragePoint = null) {
   const group = (state.center?.supportGroups || []).find((item) => item.id === groupId);
   const incident = state.incidents.find((item) => item.id === incidentId && item.status !== "geschlossen");
-  if (!group || !incident || !supportGroupCanAlarm(group)) return false;
+  if (!group || (!incident && !coveragePoint) || !supportGroupCanAlarm(group)) return false;
 
   const dispatch = supportGroupState(group.id);
   const units = supportGroupUnits(group);
@@ -86,8 +87,9 @@ function alarmSupportGroup(groupId, incidentId, alarmBatch) {
   dispatch.status = "alarmed";
   dispatch.incidentId = incidentId;
   dispatch.pending = 0;
-  if (incident.status === "offen") incident.status = "alarmiert";
-  logDispatchAlarm(incidentId, `${name}: alarmiert zu ${incident.keyword}.`, "warn", alarmBatch, units.length);
+  if (incident?.status === "offen") incident.status = "alarmiert";
+  const assignment = coveragePoint ? "zur Gebietsabsicherung" : `zu ${incident.keyword}`;
+  logDispatchAlarm(incidentId, `${name}: alarmiert ${assignment}.`, "warn", alarmBatch, units.length);
 
   const responding = component
     ? (Math.random() < probability ? units : [])
@@ -96,18 +98,21 @@ function alarmSupportGroup(groupId, incidentId, alarmBatch) {
   responding.forEach((unit, index) => {
     dispatch.pending++;
     scheduleTimeout(() => {
-      if (dispatch.alarmCycle !== cycle || dispatch.status !== "alarmed" || incident.status === "geschlossen") return;
+      if (dispatch.alarmCycle !== cycle || dispatch.status !== "alarmed" || incident?.status === "geschlossen") return;
       dispatch.pending--;
       const vehicle = createSupportGroupVehicle(group, unit, index);
       state.vehicles.push(vehicle);
       dispatch.activeVehicleIds.push(vehicle.id);
-      assignVehicle(vehicle.id, incident.id, alarmBatch?.summarized ? alarmBatch : undefined);
-      if (incident.modId) appMods.incidentEvent("group.unitAvailable", incident, { groupId, vehicleId: vehicle.id });
+      if (coveragePoint) scheduleCoverageDispatch(vehicle, coveragePoint);
+      else assignVehicle(vehicle.id, incident.id, alarmBatch?.summarized ? alarmBatch : undefined);
+      if (incident?.modId) appMods.incidentEvent("group.unitAvailable", incident, { groupId, vehicleId: vehicle.id });
     }, simulationDelay(componentDelay ?? randomRange(min, max)));
   });
   const missing = units.length - responding.length;
   if (missing) scheduleTimeout(() => {
-    if (dispatch.alarmCycle !== cycle || incident.status === "geschlossen") return;
+    if (dispatch.alarmCycle !== cycle || incident?.status === "geschlossen") return;
+    const lockout = randomInt(30, 60);
+    dispatch.lockedUntilAbsoluteMinute = simMinuteNow() + lockout;
     if (responding.length) {
       logRadio(`${name}: ${missing} von ${units.length} Fahrzeugen nach ${max} min nicht ausgerückt.`, "urgent", incidentId);
       return;
@@ -115,9 +120,8 @@ function alarmSupportGroup(groupId, incidentId, alarmBatch) {
     dispatch.status = "locked";
     dispatch.incidentId = null;
     reopenIncidentWithoutDisposition(incident);
-    dispatch.lockedUntilAbsoluteMinute = simMinuteNow() + SUPPORT_GROUP_LOCKOUT_MINUTES;
-    logRadio(`${name}: nach ${max} min nicht ausgerückt. ${SUPPORT_GROUP_LOCKOUT_MINUTES} min nicht verfügbar.`, "urgent", incidentId);
-    if (incident.modId) appMods.incidentEvent("group.unavailable", incident, { groupId });
+    logRadio(`${name}: nach ${max} min nicht ausgerückt. ${lockout} min nicht verfügbar.`, "urgent", incidentId);
+    if (incident?.modId) appMods.incidentEvent("group.unavailable", incident, { groupId });
     renderAll();
   }, simulationDelay(max));
   renderAll();
@@ -199,6 +203,9 @@ function recallSupportGroupVehicle(vehicleId) {
   vehicle.incidentId = null;
   vehicle.patientId = null;
   vehicle.status = 1;
+  vehicle.coverageDispatch = null;
+  vehicle.coveragePointId = null;
+  vehicle.coveragePoint = null;
   vehicle.statusText = "UGRD/SEG rueckt ein";
   const group = state.center.supportGroups.find((entry) => entry.id === vehicle.supportGroupId);
   const home = supportGroupLocation(state.center, group || { id: vehicle.supportGroupId, label: vehicle.station }, vehicle);
@@ -224,7 +231,7 @@ function removeSupportGroupVehicle(vehicleId) {
 function assignVehicle(vehicleId, incidentId, alarmBatch) {
   const vehicle = state.vehicles.find((unit) => unit.id === vehicleId);
   const incident = state.incidents.find((item) => item.id === incidentId);
-  if (!vehicle || !incident || incident.assigned.includes(vehicle.id)) return;
+  if (!vehicle || !incident || incident.assigned.includes(vehicle.id) || vehicleTurnoutLocked(vehicle)) return;
   const groupIncidentId = vehicle.supportGroupId && state.supportGroupStates?.[vehicle.supportGroupId]?.incidentId;
   if (groupIncidentId && groupIncidentId !== incident.id) return;
 
@@ -248,7 +255,8 @@ function assignVehicle(vehicleId, incidentId, alarmBatch) {
       vehicle.previousIncidentId = null;
     }
     cancelVehicleRoute(vehicle);
-    logRadio(`${vehicle.name}: Folgeauftrag übernommen, bricht aktuelle Anfahrt ab.`, "warn", [previousIncidentId, incident.id]);
+    const previousTravel = isAirMedicalVehicle(vehicle.type) ? "aktuellen Anflug" : "aktuelle Anfahrt";
+    logRadio(`${vehicle.name}: Folgeauftrag übernommen, bricht ${previousTravel} ab.`, "warn", [previousIncidentId, incident.id]);
   }
   if (vehicle.coveragePointId) {
     cancelVehicleRoute(vehicle);
@@ -260,9 +268,10 @@ function assignVehicle(vehicleId, incidentId, alarmBatch) {
 
   vehicle.dispatchSignal = Boolean(incident.signal);
   const ugrd = vehicle.ugrdAvailabilityProbability !== undefined;
-  if (!ugrd && isStabilizerVehicle(vehicle.type)
-      && !checkVehicleTurnout(vehicle, incident, vehicle.responderAvailabilityProbability, 5, alarmBatch)) return;
-  const delayMinutes = vehicle.status === 8 ? status8DispatchDelayMinutes(vehicle) : turnoutDelayMinutes(vehicle);
+  const responderReply = responderTurnoutReply(vehicle);
+  if (responderReply && !checkVehicleTurnout(vehicle, incident, vehicle.responderAvailabilityProbability, RESPONDER_TURNOUT_LIMIT_MINUTES, alarmBatch)) return;
+  const turnout = vehicle.status === 8 ? status8DispatchDelayMinutes(vehicle) : turnoutDelayMinutes(vehicle);
+  const delayMinutes = responderReply ? Math.min(turnout, RESPONDER_TURNOUT_LIMIT_MINUTES) : turnout;
   if (ugrd && vehicle.status === 2) {
     const nominalMinutes = configuredUgrdTurnoutMinutes(vehicle);
     const failureDelay = nominalMinutes === null ? delayMinutes : Math.round(nominalMinutes * 1.5 * 100) / 100;
@@ -272,7 +281,7 @@ function assignVehicle(vehicleId, incidentId, alarmBatch) {
   vehicle.previousIncidentId = vehicle.status === 8 ? vehicle.incidentId : null;
   vehicle.pendingDispatchUntil = Date.now() + simulationDelay(delayMinutes);
   vehicle.pendingDispatchDelay = delayMinutes;
-  vehicle.statusText = vehicle.status === 8
+  vehicle.statusText = responderReply ? `alarmiert, ${responderReply}` : vehicle.status === 8
     ? `Folgeeinsatz möglich in ca. ${delayMinutes} min`
     : `alarmiert, rückt in ca. ${delayMinutes} min aus`;
 
@@ -302,12 +311,17 @@ function assignVehicle(vehicleId, incidentId, alarmBatch) {
     incident.status = hasRequiredVehicles(incident) ? "alarmiert" : "in Bearbeitung";
   }
   clearResolvedAssistanceNeedsAfterDispatch(incident);
-  logDispatchAlarm(incident.id, `${vehicle.name}: Einsatzauftrag erhalten, Ausrücken in ca. ${delayMinutes} Minute(n).`,
+  logDispatchAlarm(incident.id, `${vehicle.name}: Einsatzauftrag erhalten, ${responderReply || `Ausrücken in ca. ${delayMinutes} Minute(n)`}.`,
     vehicle.status === 8 ? "warn" : "radio", alarmBatch);
   if (incident.modId) appMods.incidentEvent("vehicle.alarmed", incident, { vehicleId });
   playPagerTone();
   renderAll();
   scheduleDispatchTimer(vehicle, delayMinutes, () => startResponse(vehicle.id));
+}
+
+function responderTurnoutReply(vehicle) {
+  return vehicle.ugrdAvailabilityProbability === undefined && isStabilizerVehicle(vehicle.type)
+    ? `Rückmeldung in spätestens ${RESPONDER_TURNOUT_LIMIT_MINUTES} min` : "";
 }
 
 function checkVehicleTurnout(vehicle, incident, availability, delayMinutes, alarmBatch) {
@@ -318,11 +332,12 @@ function checkVehicleTurnout(vehicle, incident, availability, delayMinutes, alar
   vehicle.previousIncidentId = null;
   vehicle.pendingDispatchUntil = Date.now() + simulationDelay(delayMinutes);
   vehicle.pendingDispatchDelay = delayMinutes;
-  vehicle.statusText = `alarmiert, Rückmeldung in ca. ${delayMinutes} min`;
+  const reply = responderTurnoutReply(vehicle) || `Rückmeldung in ca. ${delayMinutes} min`;
+  vehicle.statusText = `alarmiert, ${reply}`;
   if (!incident.assigned.includes(vehicle.id)) incident.assigned.push(vehicle.id);
   incident.status = hasRequiredVehicles(incident) ? "alarmiert" : "in Bearbeitung";
   clearResolvedAssistanceNeedsAfterDispatch(incident);
-  logDispatchAlarm(incident.id, `${vehicle.name}: Einsatzauftrag erhalten, Rückmeldung in ca. ${delayMinutes} min.`, "radio", alarmBatch);
+  logDispatchAlarm(incident.id, `${vehicle.name}: Einsatzauftrag erhalten, ${reply}.`, "radio", alarmBatch);
   playPagerTone();
   renderAll();
   scheduleDispatchTimer(vehicle, delayMinutes, () => failVehicleTurnout(vehicle.id, incident.id));
@@ -338,7 +353,7 @@ function failVehicleTurnout(vehicleId, incidentId) {
   vehicle.previousIncidentId = null;
   vehicle.pendingDispatchUntil = null;
   vehicle.pendingDispatchDelay = null;
-  vehicle.statusText = "nicht ausgerückt";
+  const lockout = lockVehicleAfterFailedTurnout(vehicle);
   if (incident) {
     incident.assigned = incident.assigned.filter((id) => id !== vehicle.id);
     if (incident.status !== "geschlossen") {
@@ -346,7 +361,7 @@ function failVehicleTurnout(vehicleId, incidentId) {
         ? hasRequiredVehicles(incident) ? "alarmiert" : "in Bearbeitung"
         : incidentHasDisposition(incident) ? "alarmiert" : "offen";
     }
-    logRadio(`${vehicle.name}: ${vehicle.type} nicht ausgerückt.`, "urgent", incident.id);
+    logRadio(`${vehicle.name}: ${vehicle.type} nicht ausgerückt. ${lockout} min nicht verfügbar.`, "urgent", incident.id);
   }
   renderAll();
 }
@@ -442,7 +457,7 @@ function clearRadioDisplayTimer(vehicle) {
 
 function radioReturnStatusText(vehicle) {
   if (vehicle.status === 4) return "am Einsatzort";
-  if (vehicle.status === 3) return vehicle.statusText || "auf Anfahrt";
+  if (vehicle.status === 3) return vehicle.statusText || (isAirMedicalVehicle(vehicle.type) ? "im Anflug" : "auf Anfahrt");
   if (vehicle.status === 7) return vehicle.statusText || "im Transport";
   return vehicle.statusText || "";
 }
@@ -583,6 +598,11 @@ function completeSpeechPromptResponse(vehicleId, context) {
   }
   if (["response-start", "boundary"].includes(radioContext)) {
     logRadio(`${vehicle.name}: ${radioMessage}`, "radio", context.logIncidentId);
+    const incident = state.incidents.find((item) => item.id === context.logIncidentId && item.status !== "geschlossen");
+    if (incident) {
+      selectIncidentFromMapOrList(incident);
+      renderIncidents();
+    }
     return;
   }
   if (radioContext === "mod-report" || radioContext === "mod-clinic") {
@@ -591,12 +611,16 @@ function completeSpeechPromptResponse(vehicleId, context) {
     if (!incident?.modId || (radioContext === "mod-clinic" && incident.modClinicTargets === 0)) return;
     logRadio(`${vehicle.name}: ${radioMessage}`, radioContext === "mod-report" ? "warn" : "radio", incident.id);
     selectIncidentFromMapOrList(incident);
-    if (radioContext === "mod-clinic") appMods.openPanel(incident.modId, incident.id);
+    if (radioContext === "mod-clinic") {
+      if (!state.paused) reduceSpeedForIncomingCall();
+      appMods.openPanel(incident.modId, incident.id);
+    }
     renderAll();
     appMods.incidentEvent("vehicle.reportAnswered", incident, { vehicleId });
     return;
   }
   const relatedIncident = state.incidents.find((incident) => incident.id === context.relatedIncidentId) || relatedIncidentForVehicle(vehicle, pendingTransportRequest, pendingAssistanceRequest);
+  if (relatedIncident && [0, 5].includes(context.radioStatus)) selectIncidentFromMapOrList(relatedIncident);
   if (context.radioStatus === 5) {
     if (pendingClearRequest) {
       if (!completeClearRequestIfSafe(vehicle, pendingClearRequest)) return;
@@ -617,7 +641,8 @@ function completeSpeechPromptResponse(vehicleId, context) {
     } else if (vehicle.status === 3 && isCoverageRun(vehicle)) {
       confirmCoverageRun(vehicle);
     } else if (vehicle.status === 3 || vehicle.nextIncidentId) {
-      logRadio(`${vehicle.name}: unterwegs zu ${vehicleDestinationText(vehicle, relatedIncident)}.`, "radio", context.logIncidentId);
+      const travel = isAirMedicalVehicle(vehicle.type) ? "im Anflug auf" : "unterwegs zu";
+      logRadio(`${vehicle.name}: ${travel} ${vehicleDestinationText(vehicle, relatedIncident)}.`, "radio", context.logIncidentId);
     } else if (radioContext === "shift-start") {
       logRadio(`${vehicle.name}: Status 2 - ${radioMessage || `${vehicle.shortName || vehicle.name} an Wache ${vehicle.station} einsatzklar`}.`, "radio");
     } else if (radioMessage && !pendingTransportRequest) {
@@ -762,6 +787,80 @@ function vehicleDestinationText(vehicle, incident) {
   return "Einsatzstelle";
 }
 
+function canSwitchWeatherVehicle(vehicle) {
+  return Boolean(vehicle.airVehicleIdentity && !vehicle.foreign && vehicle.status === 2
+    && !vehicle.nextIncidentId && !vehicle.incidentId && !vehicle.radioStatus);
+}
+
+function notifyWeatherFlightStatus(vehicle, callerName, callerText) {
+  queueNoticeCall({
+    callerName,
+    callerText,
+    location: vehicle.station,
+    message: `19222-Anruf: ${callerName} · ${callerText}`
+  });
+}
+
+function switchWeatherVehicle(vehicleId, condition) {
+  const vehicle = state.vehicles.find((item) => item.id === vehicleId);
+  if (!vehicle || !canSwitchWeatherVehicle(vehicle) || (vehicle.type === "NEF" && vehicle.weatherGrounded)) return;
+  const returning = vehicle.type === "NEF";
+  const previousName = vehicle.name;
+  const identity = returning ? vehicle.airVehicleIdentity : { type: "NEF", ...vehicle.weatherFallbackNef };
+  Object.assign(vehicle, identity, { label: vehicleTypeLabel(identity.type) });
+  if (returning) {
+    notifyWeatherFlightStatus(vehicle, vehicle.name, "Flugbetrieb wieder möglich. Wir sind wieder einsatzklar.");
+  } else {
+    const weather = condition ? ` (${condition})` : "";
+    notifyWeatherFlightStatus(vehicle, previousName,
+      `Flugbetrieb wetterbedingt eingestellt${weather}. Wir wechseln auf das Ersatz-NEF.`);
+    logRadio(`${vehicle.name}: Status 2 – Ersatz-NEF einsatzklar.`, "radio");
+  }
+  renderAll();
+}
+
+function updateWeatherFlightAvailability(condition, allowNewGrounding) {
+  const fog = condition === "Nebel";
+  const risk = { Regen: .08, Schnee: .3, Gewitter: .65 }[condition] || 0;
+  let changed = false;
+  for (const vehicle of state.vehicles) {
+    if (vehicle.foreign) continue;
+    if (vehicle.weatherGrounded) {
+      if (fog || risk) continue;
+      if (vehicle.status6Reason === "weather") {
+        vehicle.weatherGrounded = false;
+        vehicle.status6Reason = null;
+        if (vehicleInShift(vehicle)) {
+          vehicle.status = 2;
+          vehicle.statusText = "auf Wache";
+          notifyWeatherFlightStatus(vehicle, vehicle.name, "Das Wetter hat sich gebessert. Wir sind wieder einsatzklar.");
+        } else {
+          vehicle.statusText = "außer Dienst";
+        }
+        changed = true;
+      } else if (canSwitchWeatherVehicle(vehicle) && vehicleInShift(vehicle)) {
+        vehicle.weatherGrounded = false;
+        switchWeatherVehicle(vehicle.id);
+      }
+      continue;
+    }
+    if (!isAirMedicalVehicle(vehicle.type) || vehicle.status !== 2
+      || vehicle.incidentId || vehicle.nextIncidentId || vehicle.radioStatus || !vehicleInShift(vehicle)) continue;
+    if (!fog && (!allowNewGrounding || !risk || Math.random() >= risk)) continue;
+    vehicle.weatherGrounded = true;
+    if (vehicle.weatherFallbackNef) {
+      switchWeatherVehicle(vehicle.id, condition);
+    } else {
+      vehicle.status = 6;
+      vehicle.status6Reason = "weather";
+      vehicle.statusText = "wetterbedingt außer Dienst";
+      notifyWeatherFlightStatus(vehicle, vehicle.name, `Flugbetrieb wetterbedingt eingestellt (${condition}).`);
+      changed = true;
+    }
+  }
+  if (changed) renderAll();
+}
+
 function responseStartRadioMode(incident, signal, settings) {
   if (incident.modId === "manv" || /\bMANV\b/i.test(incident.keyword) || incident.assigned.length > 10) return "none";
   const modes = normalizeStatus3Radio(settings);
@@ -777,7 +876,8 @@ function startResponse(vehicleId) {
   cancelVehicleRoute(vehicle);
   vehicle.status = 3;
   if (vehicle.supportGroupId) vehicle.awaitingSupportDeparture = false;
-  vehicle.statusText = "auf Anfahrt";
+  const airborne = isAirMedicalVehicle(vehicle.type);
+  vehicle.statusText = airborne ? "im Anflug" : "auf Anfahrt";
   vehicle.coveragePointId = null;
   vehicle.coverageDispatch = null;
   vehicle.patientId = null;
@@ -793,7 +893,7 @@ function startResponse(vehicleId) {
   vehicle.dispatchHandler = null;
   const signal = Boolean(vehicle.dispatchSignal);
   const mode = responseStartRadioMode(incident, signal, state.center.status3Radio);
-  const message = `Status 3, Anfahrt ${incident.keyword}${signal ? " mit SoSi" : ""}.`;
+  const message = `Status 3, ${airborne ? "Anflug" : "Anfahrt"} ${incident.keyword}${signal && !airborne ? " mit SoSi" : ""}.`;
   if (mode === "none" || (vehicle.foreign && !pointInsideServiceArea(vehicle.lat, vehicle.lng))) {
     logRadio(`${vehicle.name}: ${message}`, "radio", incident.id);
   } else {
@@ -838,7 +938,7 @@ function arriveOnScene(vehicleId) {
     return;
   }
   assignVehicleToPatient(vehicle, incident);
-  logRadio(`${vehicle.name}: Status 4, Einsatzstelle erreicht${vehicle.type === "ELRD" ? "." : ". Patientenversorgung begonnen."}`, "radio", incident.id);
+  logRadio(`${vehicle.name}: Status 4, Einsatzstelle erreicht${isElrdVehicle(vehicle.type) ? "." : ". Patientenversorgung begonnen."}`, "radio", incident.id);
   tna.doctorOnScene(incident, vehicle);
   scheduleSceneSupportReleaseAfterHandover(incident, vehicle.id);
   releaseSupportDoctorsReadyForHandover(incident);
@@ -896,7 +996,7 @@ function releaseSupportDoctorsReadyForHandover(incident) {
 
 function scheduleSceneSupportReleaseAfterHandover(incident, activeVehicleId = null) {
   const activeVehicle = state.vehicles.find((unit) => unit.id === activeVehicleId);
-  if (activeVehicle?.type === "ELRD") return;
+  if (isElrdVehicle(activeVehicle?.type)) return;
   (incident.assigned || [])
     .map((id) => state.vehicles.find((unit) => unit.id === id))
     .filter((unit) => unit && unit.id !== activeVehicleId && unit.status === 4)
@@ -936,7 +1036,7 @@ function vehicleClearBlockReason(vehicle, incident) {
     if (vehicle.modRole?.incidentId === incident.id) return "Fahrzeug ist für eine Einsatzrolle gebunden";
     return vehicle.patientId ? "Fahrzeug ist einem Patienten zugeordnet" : "";
   }
-  if (vehicle.type === "ELRD" && incidentHasPatientAtScene(incident)) {
+  if (isElrdVehicle(vehicle.type) && incidentHasPatientAtScene(incident)) {
     return "ELRD bleibt bis kein Patient mehr an der Einsatzstelle ist";
   }
   const patient = vehicle.patientId
@@ -1003,6 +1103,10 @@ function requestVehicleClearance(vehicle, incident, reason, { automatic = false 
     renderAll();
     return;
   }
+  if (vehicle.type === "HVO" && incident?.type === "scheduled" && (!reason
+    || /nicht (?:mehr )?benötigt|^kein Patiententransport durch dieses Fahrzeug$/i.test(reason))) {
+    reason = "Krankentransport, nicht benötigt";
+  }
   vehicle.pendingClearRequest = { incidentId: incident?.id || vehicle.incidentId, reason };
   vehicle.statusText = "Status 5: Freimeldung";
   triggerRadioStatus(vehicle, 5, `Freimeldung: ${reason}.`, automatic ? { displayMinutes: 1 } : undefined);
@@ -1048,7 +1152,7 @@ function vehicleIsSurplus(unit, incident) {
   if (unit.status === 4) {
     if (unit.incidentId !== incident.id || unit.pendingTransportRequest || vehicleClearBlockReason(unit, incident)) return false;
   } else if (!canRemoveAssignedVehicle(unit, incident)) return false;
-  if (unit.type === "ELRD" && incidentRequiresElrd(incident)) return false;
+  if (isElrdVehicle(unit.type) && incidentRequiresElrd(incident)) return false;
   if (vehicleStillRequiredForAssignedPatient(unit, incident) && !doctorCanReleaseForAmbulatoryPatient(unit, incident)) return false;
   return !patientsNeedVehicleType(incident, unit.type);
 }
@@ -1058,7 +1162,7 @@ function markSurplusRequirementsResolved(incident, request) {
     .map((id) => state.vehicles.find((unit) => unit.id === id))
     .filter((unit) => unit?.status === 4 && isDoctorVehicle(unit.type));
   for (const patient of incident.patient?.patients || []) {
-    if (patient.acuity === "reanimation" || patient.requiresDoctorAccompaniment) continue;
+    if (patient.acuity === "reanimation" || (patient.requiresDoctorAccompaniment && patientRequiresTransport(patient))) continue;
     if (!surplusDoctors.some((unit) => unit.patientId === patient.id && patient.assignedVehicles?.includes(unit.id))) continue;
     if ((patient.required || []).some(isDoctorRequirement) && patientHasTransportUnitAtScene(patient)) patient.doctorCareCompleted = true;
   }
@@ -1081,7 +1185,7 @@ function incidentRequiresElrd(incident) {
 function elrdAtScene(incident) {
   return (incident?.assigned || [])
     .map((id) => state.vehicles.find((vehicle) => vehicle.id === id))
-    .some((vehicle) => vehicle?.type === "ELRD" && vehicle.status === 4 && vehicle.incidentId === incident.id);
+    .some((vehicle) => isElrdVehicle(vehicle?.type) && vehicle.status === 4 && vehicle.incidentId === incident.id);
 }
 
 function incidentHasPatientAtScene(incident) {
@@ -1092,7 +1196,7 @@ function releaseElrdIfNoPatientsAtScene(incident) {
   if (!incident || incident.modId || incidentHasPatientAtScene(incident)) return;
   (incident.assigned || [])
     .map((id) => state.vehicles.find((vehicle) => vehicle.id === id))
-    .filter((vehicle) => vehicle?.type === "ELRD" && vehicle.status === 4 && vehicle.incidentId === incident.id)
+    .filter((vehicle) => isElrdVehicle(vehicle?.type) && vehicle.status === 4 && vehicle.incidentId === incident.id)
     .filter((vehicle) => !vehicle.pendingClearRequest && !vehicle.radioStatus)
     .forEach((vehicle) => requestVehicleClearance(vehicle, incident, "kein Patient mehr an der Einsatzstelle"));
 }
@@ -1169,7 +1273,7 @@ function assignVehicleToPatient(vehicle, incident) {
       .filter((patient) => !patient.completed && !patient.transporting)
       .sort((a, b) => patientTreatmentProgress(a, incident) - patientTreatmentProgress(b, incident))[0];
   }
-  if (!preferred && vehicle.type === "ELRD") {
+  if (!preferred && isElrdVehicle(vehicle.type)) {
     preferred = patients
       .filter((patient) => elrdCanFirstRespond(patient))
       .filter((patient) => !patientHasNonElrdCareAtScene(patient))
@@ -1181,7 +1285,7 @@ function assignVehicleToPatient(vehicle, incident) {
   const canContribute = (patient.required || []).some((type) => vehicleSatisfiesPatientRequirement(vehicle.type, type, patient));
   const canFirstRespond = vehicle.type === "KTW" && ktwCanFirstRespond(patient);
   const canRefFirstRespond = vehicle.type === "REF" && refCanFirstRespond(patient);
-  const canElrdFirstRespond = vehicle.type === "ELRD" && elrdCanFirstRespond(patient);
+  const canElrdFirstRespond = isElrdVehicle(vehicle.type) && elrdCanFirstRespond(patient);
   const canStabilize = isStabilizerVehicle(vehicle.type);
   if (!canContribute && !isDoctorVehicle(vehicle.type) && !canFirstRespond && !canRefFirstRespond && !canElrdFirstRespond && !canStabilize && (patient.assignedVehicles || []).length) return;
   patient.assignedVehicles = patient.assignedVehicles || [];
@@ -1219,7 +1323,7 @@ function elrdCanFirstRespond(patient) {
 function patientHasNonElrdCareAtScene(patient) {
   return (patient?.assignedVehicles || [])
     .map((id) => state.vehicles.find((vehicle) => vehicle.id === id))
-    .some((vehicle) => vehicle && vehicle.type !== "ELRD" && vehicle.status === 4);
+    .some((vehicle) => vehicle && !isElrdVehicle(vehicle.type) && vehicle.status === 4);
 }
 
 const patientAcuityRules = {
@@ -1347,7 +1451,7 @@ function requestReanimationResourcesAfterDeterioration(patient, incident) {
     ...(incident.assigned || [])
   ]
     .map((id) => state.vehicles.find((vehicle) => vehicle.id === id))
-    .find((vehicle) => vehicle?.status === 4 && vehicle.incidentId === incident.id && vehicle.type !== "ELRD");
+    .find((vehicle) => vehicle?.status === 4 && vehicle.incidentId === incident.id && !isElrdVehicle(vehicle.type));
   if (!responder) return;
   maybeRequestAdditionalResources(responder, incident, { ignoreRadioCooldown: true });
 }
@@ -1404,6 +1508,8 @@ function markReanimationPatientDeceased(patient, incident) {
   patient.required = ["NEF"];
   patient.doctorCareCompleted = false;
   patient.outcome = "Reanimation ohne rechtzeitig passendes Rettungsmittel erfolglos, Patient verstorben.";
+  patient.conditionReport = patient.outcome;
+  patient.report = patient.outcome;
   if (incident?.patient) {
     incident.patient.outcome = patient.outcome;
     incident.patient.readyForTransport = false;
@@ -1604,6 +1710,7 @@ function assistanceSituationText(incident) {
   }
   const patient = patients[0];
   if (!patient) return baseReport || "Lage wird erkundet.";
+  if (patient.deceased) return patient.outcome || "Patient verstorben.";
   return patient.conditionReport || patient.report || baseReport || `Zustand ${patientAcuityLabel(patient)}.`;
 }
 
@@ -1760,7 +1867,7 @@ function missingVehicleTypesForDispatch(incident) {
     .map((id) => state.vehicles.find((vehicle) => vehicle.id === id))
     .filter(Boolean)
     .filter((vehicle) => {
-      if (vehicle.type === "ELRD" && vehicle.status === 4 && vehicle.incidentId === incident.id) return true;
+      if (isElrdVehicle(vehicle.type) && vehicle.status === 4 && vehicle.incidentId === incident.id) return true;
       if (vehicle.status === 4 && !vehicle.patientId) return true;
       if (vehicle.status === 3 && vehicle.incidentId === incident.id) return true;
       return vehicle.nextIncidentId === incident.id;
@@ -1788,7 +1895,7 @@ function patientRecommendedMissingTypes(patient) {
 function vehicleCoversDispatchRequirement(vehicle, requiredType, incident) {
   if (!vehicle) return false;
   if (requiredType === "ELRD") {
-    return vehicle.type === "ELRD"
+    return isElrdVehicle(vehicle.type)
       && (vehicle.status === 4 && vehicle.incidentId === incident.id
         || vehicle.status === 3 && vehicle.incidentId === incident.id
         || vehicle.nextIncidentId === incident.id);
@@ -1818,6 +1925,7 @@ function clearResolvedAssistanceNeedsAfterDispatch(incident) {
 }
 
 function maybeRequestKtwHandover(vehicle, incident) {
+  if (incident.skipKtwHandover === true) return;
   const patient = patientForVehicle(vehicle, incident);
   if (!vehicle || vehicle.type !== "RTW" || !patientRequiresOnlyKtw(patient)) return;
   if (patient.rtwMustTransport || patient.ktwHandoverAsked || patient.awaitingKtwHandover) return;
@@ -1892,8 +2000,10 @@ function handleRthTransportReadiness(vehicle, incident, patient) {
   }
 
   if (patient.rthTransportMode === "rth-release") {
-    if (rth.status === 4) {
+    if (rth.status === 4 && rtw) {
+      patient.doctorCareCompleted = true;
       releaseVehicleAfterRthDecision(rth, incident, "RTH-Notarzt nicht transportgebunden, RTW transportiert alleine");
+      if (vehicle.id === rth.id) scheduleTreatmentCompletion(rtw, incident);
     }
     return vehicle.id === rth.id;
   }
@@ -2390,6 +2500,12 @@ function matchingDestinationPoiCandidates(config) {
     });
 }
 
+function transportDestinationReport(report = "") {
+  return String(report ?? "").split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !/^(?:Nachforderung\s*:.*\b(?:NA|NEF|Notarzt)\b|(?:Notarzt|Notärztliche Unterstützung|Ärztliche Unterstützung)\s+(?:erforderlich|angefordert|nachgefordert)|(?:benötige[n]?|brauche[n]?|fordere[n]?|bitte(?:n)? um)\s+(?:einen?\s+|den\s+)?(?:Notarzt|NEF|notärztliche Unterstützung)\b)/iu.test(sentence.trim()))
+    .join(" ").trim();
+}
+
 function requestTransportDestination(vehicle, incident) {
   const patient = patientForVehicle(vehicle, incident);
   if (patient && !patientRequiresTransport(patient)) {
@@ -2409,7 +2525,7 @@ function requestTransportDestination(vehicle, incident) {
   vehicle.pendingTransportRequest = {
     id: makeId(),
     incidentId: incident.id,
-    report: patientReport(incident, patient),
+    report: transportDestinationReport(patientReport(incident, patient)),
     requiredDepartment: patient?.requiredDepartment || incident.patient.requiredDepartment,
     patientId: vehicle.patientId || patient?.id || null
   };
@@ -2439,7 +2555,7 @@ function activateTransportRequest(vehicle, incidentId) {
   const request = {
     id: vehicle.pendingTransportRequest.id || makeId(),
     vehicleId: vehicle.id,
-    report: vehicle.pendingTransportRequest.report,
+    report: transportDestinationReport(vehicle.pendingTransportRequest.report),
     requiredDepartment: vehicle.pendingTransportRequest.requiredDepartment,
     patientId: vehicle.pendingTransportRequest.patientId,
     patientLabel: patient?.label || null
@@ -2450,12 +2566,13 @@ function activateTransportRequest(vehicle, incidentId) {
   vehicle.pendingTransportRequest = null;
   vehicle.statusText = "wartet auf Transportziel";
   const reportText = request.report ? request.report.replace(/[.\s]+$/, "") : "";
-  const message = (incident.patient?.patientCount || 1) > 1
-    ? `${reportText ? `${request.patientLabel || "Patient"}: ${reportText}. ` : ""}Benötige Krankenhaus-Zuweisung mit Fachrichtung: ${request.requiredDepartment}.`
-    : `Rückmeldung: ${request.report} Benötige Krankenhaus-Zuweisung mit Fachrichtung: ${request.requiredDepartment}.`;
+  const reportPrefix = (incident.patient?.patientCount || 1) > 1 ? request.patientLabel || "Patient" : "Rückmeldung";
+  const message = `${reportText ? `${reportPrefix}: ${reportText}. ` : ""}Benötige Krankenhaus-Zuweisung mit Fachrichtung: ${request.requiredDepartment}.`;
   logRadio(`${vehicle.name}: ${message}`, "radio", incident.id);
   selectIncidentFromMapOrList(incident);
+  if (!state.paused) reduceSpeedForIncomingCall();
   renderAll();
+  openTransportDestinationDialog(incident.id, request.id);
 }
 
 function patientHasActiveTransportVehicle(patient, incident, currentVehicleId = null) {
@@ -3795,7 +3912,19 @@ function snapVehicleToRoutePosition(vehicle) {
   vehicle.lng = position.lng;
 }
 
+function lockVehicleAfterFailedTurnout(vehicle) {
+  const minutes = randomInt(30, 60);
+  vehicle.turnoutLockedUntil = simMinuteNow() + minutes;
+  vehicle.statusText = "nicht ausgerückt";
+  return minutes;
+}
+
+function vehicleTurnoutLocked(vehicle) {
+  return Number.isFinite(vehicle.turnoutLockedUntil) && vehicle.turnoutLockedUntil > simMinuteNow();
+}
+
 function isAlarmable(vehicle) {
+  if (vehicleTurnoutLocked(vehicle)) return false;
   if (vehicle.modTransportOrder || vehicle.modEscortTransportId) return false;
   return ([1, 2, 8].includes(vehicle.status)
     || (vehicle.status === 3 && vehicle.routeMeta && !vehicle.routeMeta.signal)
@@ -3874,6 +4003,10 @@ function missingVehicleTypes(incident) {
   );
 }
 
+function isElrdVehicle(type) {
+  return type === "ELRD" || type === "ORGL";
+}
+
 function isDoctorVehicle(type) {
   return DOCTOR_VEHICLE_TYPES.includes(type);
 }
@@ -3887,8 +4020,9 @@ function vehicleSatisfiesRequirement(vehicleType, requiredType) {
   if (requiredType === "KTW" && ["RTW", "ITW"].includes(vehicleType)) return true;
   if (requiredType === "RTW" && vehicleType === "ITW") return true;
   if (requiredType === "REF" && ["RTW", "ITW"].includes(vehicleType)) return true;
-  if (requiredType === "NEF" && ["VEF", "RTH", "ITH", "ITW"].includes(vehicleType)) return true;
+  if (requiredType === "NEF" && ["VEF", "RTH", "ITH", "ITW", "LNA"].includes(vehicleType)) return true;
   if (requiredType === "VEF" && ["NEF", "RTH", "ITH", "ITW"].includes(vehicleType)) return true;
+  if (requiredType === "ELRD" && vehicleType === "ORGL") return true;
   if (requiredType === "RTH" && vehicleType === "ITH") return true;
   return false;
 }

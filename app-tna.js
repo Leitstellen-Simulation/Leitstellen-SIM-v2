@@ -13,8 +13,9 @@ const tna = (() => {
     if (vehicle.type !== "RTW" || vehicle.status !== 4 || incident.modId === "manv" || incident.patient.patients.length !== 1
       || !patient || vehicle.patientId !== patient.id || patient.completed || patient.transporting
       || patient.acuity === "reanimation" || patient.reanimationCase || patient.requiresDoctorAccompaniment
-      || physicalDoctor(incident) || incident.assistanceDecision?.missing?.some(isDoctorRequirement)
-      || !patientMissingTypes(patient).some(isDoctorRequirement)) return false;
+      || physicalDoctor(incident) || incident.assistanceDecision?.missing?.some(isDoctorRequirement)) return false;
+    const doctorRequirements = patientMissingTypes(patient).filter(isDoctorRequirement);
+    if (!doctorRequirements.length) return false;
     const session = { vehicleId: vehicle.id, patientId: patient.id, phase: "ended", since: simMinuteNow() };
     sessions.set(incident, session);
     if (!incident.tnaTest && Math.random() >= incident.tnaProbability) return false;
@@ -23,6 +24,7 @@ const tna = (() => {
       session.reason = "TNA-System am RTW ausgefallen";
       return false;
     }
+    session.requestReason = assistanceRequestReason(vehicle, incident, doctorRequirements);
     session.phase = "radio";
     notify(vehicle, session, "tna-request", "Telenotarzt zur Unterstützung anfordern.");
     return true;
@@ -48,7 +50,7 @@ const tna = (() => {
     if (context === "tna-request" && session.phase === "radio" && vehicle.status === 4) {
       session.phase = "requested";
       session.since = simMinuteNow();
-      logRadio(`${vehicle.name}: Telenotarzt zur Unterstützung anfordern.`, "warn", incident.id);
+      logRadio(`${vehicle.name}: ${assistanceRadioText(["TNA"], session.requestReason)}`, "warn", incident.id);
       selectIncidentFromMapOrList(incident);
       maybeRequestAdditionalResources(vehicle, incident);
     } else if (context === "tna-physical" && session.phase === "physical" && vehicle.status === 7) {
@@ -284,6 +286,10 @@ const tna = (() => {
     requestAtScene, acceptingRadio, answerRadio, connect, covers, startTransport, doctorOnScene, routeDoctor, onReanimation,
     destinationChanging, end, tick, physicalMissing,
     reason: (incident) => sessions.get(incident)?.reason,
+    requestReason: (incident) => {
+      const session = sessions.get(incident);
+      return ["requested", "connecting"].includes(session?.phase) ? session.requestReason : "";
+    },
     onScene: (incident) => sessions.get(incident)?.phase === "on-scene",
     waitingAtScene: (incident) => ["radio", "requested", "connecting"].includes(sessions.get(incident)?.phase),
     requestTime: (incident) => sessions.get(incident)?.phase === "requested" ? sessions.get(incident).since : null,

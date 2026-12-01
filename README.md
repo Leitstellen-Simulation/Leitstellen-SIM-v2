@@ -8,6 +8,15 @@ Dieses Projekt laeuft mit Unterstuetzung durch Codex.
 
 ## Changelog
 
+### Update vom 1. Dezember 2026
+
+- **Disposition und Funk.** Nachforderungen richten sich nach den Meldungen von der Einsatzstelle. Vor der ersten Ankunft orientiert sich der Handlungsbedarf am Stichwort. Bestätigte KTW-Nachforderungen bleiben bis zur Zuweisung sichtbar. RTH und ITH melden sich mit „Anflug“.
+- **Sonderfahrzeuge.** Bei Gebietsabsicherungen wird die Ausrückwahrscheinlichkeit von HvO/FR, UGRD und SEG berücksichtigt. Nach einem gescheiterten Ausrücken gilt eine Sperre von 30 bis 60 Simulationsminuten. LNA und OrgL können bei regulären Einsätzen Notarzt- beziehungsweise ELRD-Aufgaben übernehmen.
+- **Wetter und Luftrettung.** Wetter und Temperatur ändern sich im Schichtverlauf. Bei Nebel melden sich verfügbare Hubschrauber zuverlässig ab. Die wetterbedingte An- und Abmeldung erfolgt per quittierbarem 19222-Anruf. Bei entsprechendem Karteneintrag übernimmt dieselbe Besatzung ein Ersatz-NEF.
+- **Karten und Editoren.** Die Standardkarten **ILS Oberpfalz Nord (Tisch WEN)** und **ILS Hochfranken** wurden aktualisiert. Karten werden als kompaktes JSON gespeichert. Im Startbildschirm stehen Kartenautor und aktive Funktionen. Der Karteneditor kennzeichnet Änderungen, die noch im Entwurf sind.
+- **Katalog und Behandlung.** Der reguläre Katalog enthält weitere Notfälle und Mehrpatientenlagen. Zeitkritische Varianten können die Übergabe vom RTW an einen KTW überspringen. Nach erfolgloser Reanimation verwendet der Funk den tatsächlichen Verlauf. Nach ärztlicher Übergabe vom RTH kann die RTW-Behandlung weiterlaufen.
+- **Schicht und Bedienung.** Die Startzeit lässt sich stündlich oder mit „Jetzt“ wählen. Planbare Transporte werden ein bis sechs Stunden im Voraus bestellt und erscheinen 30 Minuten vor der Bestellzeit im Handlungsbedarf. Die Spieluhr steht oben links, Einsatzkarten zeigen längere Funkrufnamen.
+
 ### 0.4.6
 
 - Krankenhausabmeldungen: Kliniken koennen sich zufaellig per quittierbarem 19222-Anruf ab- und wieder anmelden. Abgemeldete Kliniken werden dunkelrot dargestellt, gelten fuer die Zielauswahl als ungeeignet und koennen spaeter einen Folge-Transport ausloesen.
@@ -87,6 +96,18 @@ Der lokale Server speichert Karten und Einsatzdaten ueber die eingebauten API-En
 - Import von Landkreis-/Stadtgrenzen fuer Einsatzgebiete und OSM-Datenimport fuer POI, Strassen und Outdoor-Flaechen.
 - Einsatzeditor mit dynamischen Einsatzvarianten, POI-Kategorien, Mehrfachauswahl, Zeitfenstern, Gewichtung und individuellen Patientenzustandsmeldungen.
 - Optionaler KI-Einsatzgenerator ueber OpenRouter API-Key. Der Key wird ueber Umgebung/Server bereitgestellt und soll nicht ins Repository.
+
+## Telenotarzt (TNA)
+
+TNA lässt sich pro ILS im Karteneditor aktivieren. Ein RTW kann den TNA erst an der Einsatzstelle und nur für einen einzelnen Patienten mit festgestelltem Notarztbedarf anfordern. Die Quote steht an der Einsatzvariante und wird auf die Fälle mit Notarztbedarf angewandt. Bei 15 % Notarztbedarf und 90 % TNA-Quote wären das rechnerisch 13,5 % aller Fälle dieser Variante, bevor Ausfälle und Disposition einfließen.
+
+Die Anforderung kommt über Funk mit demselben medizinischen Grund wie eine Notarztnachforderung. Nach Funkannahme wird die Verbindung über den Handlungsbedarf hergestellt. Der TNA kann auch einen Transport begleiten. Während eines TNA-begleiteten Transports besteht eine Chance von 5 %, dass ein physischer Notarzt nachgefordert wird. Bei Reanimation, notwendiger physischer Begleitung oder Ausfall des TNA-Systems greift die reguläre Notarztlogik. Eine Übergabe vom Notarzt vor Ort an den TNA ist nicht vorgesehen.
+
+## MANV-Mod
+
+Der mitgelieferte Mod wird je ILS im Karteneditor unter **Mod-Einsatzintervalle** aktiviert. Seine Einsätze liegen in einem eigenen Katalog. Jede Simulationsstunde wird mit der eingestellten Quote des zugehörigen Sechs-Stunden-Blocks separat gezogen. Bei Erfolg startet der Einsatz zu einer zufälligen Minute dieser Stunde. Im Testbetrieb pausiert diese Automatik. Übungen lassen sich gezielt über das erweiterte Debug-Menü starten.
+
+Alarmiert wird über die reguläre Dispoliste, inklusive Führungsmitteln und SEG-Komponenten. Jeder MANV hat eine eigene **MANV-Übersicht** mit Sichtung, Patienten, Fahrzeugzuordnung und Klinikzielen. Klinikziele können manuell zugewiesen werden. Die quotengesteuerte Zuweisung wird im Einsatz verfügbar, sobald LNA und OrgL vor Ort sind. Die Einsatzliste bleibt bei der Patientenzahl. Weitere Details und ein Übungsablauf stehen in der [MANV-Dokumentation](mods/manv/README.md).
 
 ## Fahrzeugtypen und Aufgaben
 

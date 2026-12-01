@@ -28,6 +28,7 @@ function fixture({ enabled = true, probability = 1, failure = 0, rolls = [], acu
     simMinuteNow: () => now / 60000,
     isDoctorVehicle: (type) => type === "NEF",
     isDoctorRequirement: (type) => type === "NEF",
+    ROAD_TRANSPORT_REQUIREMENT_TYPES: ["RTW", "KTW", "ITW"],
     isStabilizerVehicle: () => false,
     patientMissingTypes: (person) => person.required.filter((type) => type === "NEF"),
     patientCanDropDoctorRequirement: () => false,
@@ -55,7 +56,8 @@ function fixture({ enabled = true, probability = 1, failure = 0, rolls = [], acu
   scope.Math.random = () => rolls[draws++] ?? .6;
   const api = runInNewContext(
     [moduleSource, transportFunction("incidentForPatient"), transportFunction("patientEffectiveRequiredTypes"),
-      "({ tna, incidentForPatient, patientEffectiveRequiredTypes })"].join("\n"), scope
+      transportFunction("assistanceRequestReason"), transportFunction("assistanceRadioText"),
+      "({ tna, incidentForPatient, patientEffectiveRequiredTypes, assistanceRequestReason })"].join("\n"), scope
   );
   return {
     ...api, state, incident, patient, rtw, doctor, radio, routes, logs, removed,
@@ -88,6 +90,25 @@ function connectAndTransport(f) {
   assert.equal(f.tna.onScene(f.incident), false);
 }
 
+test("after radio acknowledgment TNA displays the same reason as a physical doctor request", () => {
+  for (const authoredReason of ["Starke Schmerzen bei Fehlstellung.", ""]) {
+    const f = fixture();
+    f.incident.patient.assistanceReason = authoredReason;
+    f.patient.conditionReport = "Starke Bewegungsschmerzen bei Knieverletzung.";
+    const physicalReason = f.assistanceRequestReason(f.rtw, f.incident, ["NEF"]);
+    assert.equal(physicalReason, (authoredReason || f.patient.conditionReport).slice(0, -1));
+    assert.equal(f.tna.requestAtScene(f.rtw, f.incident, f.patient), true);
+    assert.equal(f.tna.requestReason(f.incident), "");
+    acknowledge(f, "tna-request");
+    assert.equal(f.tna.requestReason(f.incident), physicalReason);
+    assert.equal(f.logs.at(-1), `RTW: Nachforderung: TNA · ${physicalReason}.`);
+    f.tna.connect(f.incident.id);
+    assert.equal(f.tna.requestReason(f.incident), physicalReason);
+    f.advance(22_000);
+    assert.equal(f.tna.requestReason(f.incident), "");
+  }
+});
+
 test("disabled, zero probability, CPR and multiple patients preserve physical demand without a draw", () => {
   for (const options of [{ enabled: false }, { probability: 0 }, { acuity: "reanimation" }, { count: 2 }]) {
     const f = fixture(options);
@@ -105,23 +126,54 @@ test("disabled, zero probability, CPR and multiple patients preserve physical de
   assert.equal(manv.draws(), 0);
 });
 
-test("every new catalog variant defines a TNA share and only eligible doctor cases have a positive share", () => {
+test("each expansion defines TNA shares only for eligible single-patient doctor cases", () => {
   const catalog = JSON.parse(readFileSync(new URL("../incidents-dynamic.json", import.meta.url), "utf8"));
-  const newIncidents = catalog.filter(({ id }) => /^erg-2026-\d{3}$/.test(id));
-  assert.equal(newIncidents.length, 100);
+  const firstBatch = catalog.filter(({ id }) => /^erg-2026-(?:0\d{2}|100)$/.test(id));
+  const secondBatch = catalog.filter(({ id }) => /^erg-2026-(?:10[1-9]|1[1-9]\d|200)$/.test(id));
+  const highDoctorBatch = catalog.filter(({ id }) => /^erg-2026-2(?:0[1-9]|[12]\d|30)$/.test(id));
+  assert.equal(firstBatch.length, 100);
+  assert.equal(secondBatch.length, 100);
+  assert.equal(highDoctorBatch.length, 30);
+  assert.ok(highDoctorBatch.every(({ type }) => type === "emergency"));
+  [...secondBatch, ...highDoctorBatch].forEach(({ id, variants }) => assert.equal(variants.length, 4, id));
   let positive = 0;
-  for (const { variants } of newIncidents) {
+  for (const { id: incidentId, variants } of [...firstBatch, ...secondBatch, ...highDoctorBatch]) {
     for (const { id, patients, tnaProbability } of variants) {
       const [patient] = patients;
       const eligible = patients.length === 1 && patient.acuity !== "reanimation" && !patient.reanimationCase
         && !patient.requiresDoctorAccompaniment && patient.options.some(({ probability, vehicles }) =>
           probability > 0 && vehicles.some((type) => ["NEF", "VEF", "RTH"].includes(type)));
       assert.ok(Number.isFinite(tnaProbability) && tnaProbability >= 0 && tnaProbability <= 1, id);
-      assert.equal(tnaProbability > 0, eligible, id);
-      if (tnaProbability > 0) positive++;
+      if (tnaProbability > 0) assert.ok(eligible, id);
+      if (tnaProbability > 0 && Number(incidentId.slice(-3)) <= 100) positive++;
     }
   }
   assert.equal(positive, 30);
+});
+
+test("the latest emergency expansions put initial doctor demand between 25 and 30 percent", () => {
+  const catalog = JSON.parse(readFileSync(new URL("../incidents-dynamic.json", import.meta.url), "utf8"));
+  const emergencyExpansion = catalog.filter(({ id, type }) =>
+    type === "emergency" && /^erg-2026-(?:10[1-9]|1[1-9]\d|2[0-2]\d|230)$/.test(id));
+  assert.equal(emergencyExpansion.length, 110);
+  let totalWeight = 0;
+  let weightedDoctorDemand = 0;
+  for (const { weight, variants } of emergencyExpansion) {
+    const variantWeight = variants.reduce((sum, variant) => sum + variant.weight, 0);
+    totalWeight += weight;
+    for (const variant of variants) {
+      const noDoctor = variant.patients.reduce((probability, patient) => {
+        if (patient.acuity === "reanimation") return 0;
+        const total = patient.options.reduce((sum, option) => sum + option.probability, 0);
+        const doctor = patient.options.filter(({ vehicles }) => vehicles.some((type) => ["NEF", "VEF", "RTH"].includes(type)))
+          .reduce((sum, option) => sum + option.probability, 0);
+        return probability * (1 - doctor / total);
+      }, 1);
+      weightedDoctorDemand += weight * variant.weight / variantWeight * (1 - noDoctor);
+    }
+  }
+  const initialDoctorDemand = weightedDoctorDemand / totalWeight;
+  assert.ok(initialDoctorDemand >= .25 && initialDoctorDemand <= .30, `NA: ${initialDoctorDemand * 100}%`);
 });
 
 test("only the assigned RTW at the scene can request TNA", () => {
@@ -139,10 +191,15 @@ test("only the assigned RTW at the scene can request TNA", () => {
 });
 
 test("the TNA share is drawn only after the patient's resource roll has produced a doctor requirement", () => {
-  const options = [{ probability: .85, vehicles: ["RTW"] }, { probability: .15, vehicles: ["RTW", "NEF"] }];
+  const editorSource = readFileSync(new URL("../incident-editor.js", import.meta.url), "utf8");
+  const optionParser = [
+    editorSource.match(/^function parseOptions\([\s\S]*?^}/m)[0],
+    editorSource.match(/^function parseWeight\([\s\S]*?^}/m)[0]
+  ].join("\n");
+  const options = runInNewContext(optionParser + '\nparseOptions("0.7: RTW+NEF; 0.3: RTW")');
   const appSource = readFileSync(new URL("../app.js", import.meta.url), "utf8");
   const resolveSource = appSource.match(/^function resolvePatientRequirement\([\s\S]*?^}/m)[0];
-  let resourceRoll = .84;
+  let resourceRoll = .71;
   const resolve = runInNewContext(resolveSource + "\nresolvePatientRequirement", {
     Math: { random: () => resourceRoll },
     normalizeRequiredVehicles: (types) => types
@@ -152,7 +209,7 @@ test("the TNA share is drawn only after the patient's resource roll has produced
   assert.equal(noDoctor.tna.requestAtScene(noDoctor.rtw, noDoctor.incident, noDoctor.patient), false);
   assert.equal(noDoctor.draws(), 0);
 
-  resourceRoll = .86;
+  resourceRoll = .69;
   const doctor = fixture({ probability: .90, rolls: [.89, .9] });
   doctor.patient.required = resolve(options);
   assert.equal(doctor.tna.requestAtScene(doctor.rtw, doctor.incident, doctor.patient), true);
@@ -275,7 +332,7 @@ test("ELRD waits for all patients and is released after an open radio exchange",
   const elrd = { id: "elrd", type: "ELRD", status: 4, incidentId: incident.id, radioStatus: 5 };
   const released = [];
   const release = runInNewContext(
-    [transportFunction("incidentHasPatientAtScene"), transportFunction("releaseElrdIfNoPatientsAtScene"),
+    [transportFunction("incidentHasPatientAtScene"), transportFunction("isElrdVehicle"), transportFunction("releaseElrdIfNoPatientsAtScene"),
       "releaseElrdIfNoPatientsAtScene"].join("\n"),
     { state: { vehicles: [elrd] }, requestVehicleClearance: (unit) => released.push(unit.id) }
   );

@@ -45,7 +45,8 @@ const types = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8"
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png"
 };
 const startupSyncState = {
   mapConflicts: [],
@@ -329,7 +330,7 @@ async function seedDefaultMaps() {
       continue;
     }
     if ((!hasLocalFile && !previousHash) || (previousHash && targetHash === previousHash)) {
-      await copyDefaultFile(sourceFile, targetFile);
+      await copyDefaultFile(sourceFile, targetFile, { compact: true });
       await removeMapIndexEntry(file);
       syncMeta.mapHashes[file] = bundledHash;
       metaChanged = true;
@@ -351,9 +352,10 @@ async function seedDefaultMaps() {
   if (metaChanged) await writeSyncMeta(syncMeta);
 }
 
-async function copyDefaultFile(sourceFile, targetFile) {
+async function copyDefaultFile(sourceFile, targetFile, { compact = false } = {}) {
   const tmpPath = `${targetFile}.startup.tmp`;
-  await writeFile(tmpPath, await readFile(sourceFile));
+  const contents = compact ? JSON.stringify(await readJsonFile(sourceFile)) : await readFile(sourceFile);
+  await writeFile(tmpPath, contents);
   await rename(tmpPath, targetFile);
 }
 
@@ -1558,7 +1560,7 @@ async function handleMapSyncChoice(body) {
   const targetFile = join(mapsDir, conflict.file);
   const meta = await readSyncMeta();
   if (action === "bundled" || action === "neu") {
-    await copyDefaultFile(sourceFile, targetFile);
+    await copyDefaultFile(sourceFile, targetFile, { compact: true });
     await removeMapIndexEntry(conflict.file);
     meta.mapHashes[conflict.file] = conflict.bundledHash;
     delete meta.mapIgnores[conflict.file];
